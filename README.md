@@ -1,8 +1,91 @@
-# Coordinated Computing Scheduling Experiments
+# CCF Scheduler
 
-This repository contains the trace preparation, scheduling simulation, baseline
-comparison and ablation code for the coordinated computing framework (CCF).
-It does not contain the raw trace, derived datasets, or experimental results.
+> **Converging Computing Framework (CCF)** for coordinated scheduling in
+> computing power networks.
+>
+> Companion code for *"A Converging Computing Framework of Coordinating and
+> Scheduling for Computing Power Networks"*.
+
+![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
+---
+
+## What is CCF?
+
+CCF schedules trace-driven workloads across heterogeneous computing resources.
+The simulator maintains a task-resource graph and selects feasible placements
+using resource load, predicted task duration, cabin pressure, modeled
+communication cost, and the opportunity cost of consuming resources needed by
+waiting tasks. The scheduler also models trusted-resource reservation and
+sharing for security-sensitive tasks.
+
+The repository includes the scheduling simulator, trace preparation,
+baseline comparisons, and paired ablations. It does not contain the raw trace,
+derived datasets, or experimental results.
+
+### Comparison methods
+
+| Method | Description |
+| --- | --- |
+| `ours` | CCF scheduling with graph, behavior, cabin and communication terms. |
+| `secure_load` | Security-aware placement based on projected resource load. |
+| `secure_first_fit` | Security-aware first feasible placement. |
+| `secure_random_fit` | Seeded random selection among feasible placements. |
+| `secure_locality` | Security-aware placement prioritizing job locality. |
+| `rubick` | Simulator adaptation inspired by Rubick. |
+| `espresso` | Simulator adaptation inspired by Espresso. |
+
+### Ablation variants
+
+| Variant | Change from the full method |
+| --- | --- |
+| `full` | All modeled components enabled. |
+| `no_graph` | Remove the graph opportunity-loss score. |
+| `no_behavior` | Disable the behavior score and graph duration estimates. |
+| `no_cabin_pressure` | Remove the cabin-pressure score. |
+| `no_communication_score` | Remove communication from placement scoring. |
+| `no_trusted_sharing_protection` | Disable reservation and sharing-risk protection. |
+
+The ablations change scheduling decisions, while the simulator continues to
+account for modeled security and communication costs.
+
+---
+
+## Project layout
+
+```text
+ccf/
+├── src/ccf/
+│   ├── baselines/                # Literature-inspired baseline implementations
+│   │   └── sota_baselines.py
+│   ├── data/                     # Trace processing and experiment inputs
+│   │   ├── clean_alibaba_v2020.py
+│   │   ├── enrich_alibaba_v2020.py
+│   │   ├── build_paper_v2_inputs.py
+│   │   ├── continuous_fused_input.py
+│   │   └── select_windows.py
+│   ├── experiments/              # Comparison and ablation runners
+│   │   ├── ablation_experiment.py
+│   │   ├── provenance.py
+│   │   ├── run_multi_window.py
+│   │   ├── run_single_method_parallel.py
+│   │   ├── run_sota_baselines.py
+│   │   ├── run_continuous_full.py
+│   │   ├── run_continuous_pilot.py
+│   │   └── run_fused_suite.py
+│   ├── models/                   # Workload behavior models
+│   └── scheduling/               # Scheduler, graph, replay and audit
+├── tests/                        # Unit tests
+├── pyproject.toml                # Package configuration and dependencies
+├── LICENSE                       # MIT license terms
+└── README.md
+```
+
+The `data/` and `results/` directories are created locally as needed and are
+excluded from version control.
+
+---
 
 ## Installation
 
@@ -97,24 +180,18 @@ snapshot; numerical identity with results produced by a different snapshot is
 not assumed. Dataset preparation and full-scale experiments have not been
 re-executed as part of packaging this repository.
 
-## Project Structure
+---
 
-```text
-.
-├── src/ccf/
-│   ├── baselines/    # Literature-inspired baseline implementations
-│   ├── data/         # Trace processing and experiment input preparation
-│   ├── experiments/  # Comparison and ablation runners, provenance tracking
-│   ├── models/       # Workload behavior models
-│   └── scheduling/   # Scheduler, resource graph, replay and audit
-├── tests/            # Scheduler, graph, ablation and provenance tests
-├── pyproject.toml    # Package configuration and dependencies
-├── LICENSE           # MIT license terms
-└── README.md
+## Testing
+
+```sh
+python -m unittest discover -s tests -v
 ```
 
-The `data/` and `results/` directories are created locally as needed and are
-excluded from version control.
+The tests cover scheduler constraints and event replay, task-resource graph
+updates, ablation switches, independent audits, and source provenance.
+
+---
 
 ## License
 
