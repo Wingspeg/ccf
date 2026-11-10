@@ -34,11 +34,11 @@ archives, constructs a SQLite database, enriches it, and exports chronological
 training and evaluation windows:
 
 ```sh
-python -m ccf.clean_alibaba_v2020 --raw-dir data/raw --output-dir data/cleaned
-python -m ccf.enrich_alibaba_v2020 --db data/cleaned/ccf_v2020.sqlite
-python -m ccf.build_paper_v2_inputs --db data/cleaned/ccf_v2020.sqlite \
+python -m ccf.data.clean_alibaba_v2020 --raw-dir data/raw --output-dir data/cleaned
+python -m ccf.data.enrich_alibaba_v2020 --db data/cleaned/ccf_v2020.sqlite
+python -m ccf.data.build_paper_v2_inputs --db data/cleaned/ccf_v2020.sqlite \
   --output-dir data/inputs --windows 8 --full-evaluation
-python -m ccf.select_windows --inputs data/inputs --output data/windows \
+python -m ccf.data.select_windows --inputs data/inputs --output data/windows \
   --windows 00 03 07
 ```
 
@@ -66,13 +66,13 @@ Run the proposed method, four scheduling baselines, and two literature-inspired
 adaptations on a single window:
 
 ```sh
-python -m ccf.run_multi_window --window window_00 \
+python -m ccf.experiments.run_multi_window --window window_00 \
   --data-dir data/windows/window_00_only --output-base results/comparison \
   --workers 7
 ```
 
 The Rubick and Espresso implementations are adaptations to this simulator,
-not the authors' original code. Consult `src/ccf/sota_baselines.py` for their
+not the authors' original code. Consult `src/ccf/baselines/sota_baselines.py` for their
 implemented assumptions. Run the command separately for each window. The
 multi-method runner launches the seven methods concurrently and writes each
 method's assignments, metrics, and summary under the output directory.
@@ -80,7 +80,7 @@ method's assignments, metrics, and summary under the output directory.
 Run the full method and five ablations on windows 00, 03 and 07:
 
 ```sh
-python -m ccf.ablation_experiment supervise --root data/windows \
+python -m ccf.experiments.ablation_experiment supervise --root data/windows \
   --output results/ablation --workers 18
 ```
 
@@ -99,7 +99,11 @@ re-executed as part of packaging this repository.
 
 ## Layout
 
-- `src/ccf/`: trace processing, simulator, scheduling policies and runners.
+- `src/ccf/data/`: trace ingestion and experiment input preparation.
+- `src/ccf/models/`: workload behavior models.
+- `src/ccf/scheduling/`: scheduler, resource graph, replay and audit.
+- `src/ccf/baselines/`: literature-inspired baseline implementations.
+- `src/ccf/experiments/`: comparison and ablation experiment runners.
 - `tests/`: scheduler, graph and ablation unit tests.
 - `data/` and `results/`: local-only paths, excluded from version control.
 

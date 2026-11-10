@@ -9,14 +9,15 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from .run_continuous_pilot import pilot_model, improved_ours_model, sha
-from .run_continuous_full import write_json, validate_case
+from ccf.experiments.run_continuous_pilot import pilot_model, improved_ours_model, sha
+from ccf.experiments.run_continuous_full import write_json, validate_case
+from ccf.experiments.provenance import source_hashes
 
 ALL_METHODS = ("secure_load", "secure_first_fit", "secure_random_fit", "secure_locality", "ours")
-from .audit_fused_scheduler import audit
-from .ccf_replay_v2 import load_csv
-from .continuous_fused_input import prepare_continuous
-from .fused_scheduler import FusedReplay
+from ccf.scheduling.audit_fused_scheduler import audit
+from ccf.scheduling.ccf_replay_v2 import load_csv
+from ccf.data.continuous_fused_input import prepare_continuous
+from ccf.scheduling.fused_scheduler import FusedReplay
 
 
 def run_single_method(root, output, method, task_limit=None):
@@ -42,12 +43,6 @@ def run_single_method(root, output, method, task_limit=None):
     inputs = [root / name for name in ("manifest.json", "machines.csv", "training.csv")]
     inputs.extend(root / window["file"] for window in windows)
 
-    code = Path(__file__).parent
-    codefiles = [code / name for name in ("run_single_method_parallel.py", "run_continuous_pilot.py",
-        "continuous_fused_input.py", "ccf_replay_v2.py", "fused_scheduler.py",
-        "task_resource_graph.py", "audit_fused_scheduler.py", "behavior_models.py",
-        "behavior_gnn_numpy.py")]
-
     protocol = dict(role="parallel_single_method", method=method,
                     expected_tasks=expected, machine_fraction=1.0, arrival_scale=1.0,
                     initial_state="empty_at_evaluation_start", scenario="high", seed=0,
@@ -55,7 +50,7 @@ def run_single_method(root, output, method, task_limit=None):
                     policy_seed=0, executable=sys.executable,
                     python=sys.version, task_limit=task_limit,
                     input_hashes={p.name: sha(p) for p in inputs},
-                    code_hashes={p.name: sha(p) for p in codefiles})
+                    code_hashes=source_hashes())
 
     case = output / method
     case.mkdir(parents=True, exist_ok=True)

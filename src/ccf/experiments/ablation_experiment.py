@@ -14,10 +14,11 @@ import time
 import traceback
 
 import numpy
-from .audit_fused_scheduler import audit
-from .ccf_replay_v2 import load_csv
-from .continuous_fused_input import prepare_continuous
-from .fused_scheduler import FusedReplay, Model
+from ccf.scheduling.audit_fused_scheduler import audit
+from ccf.scheduling.ccf_replay_v2 import load_csv
+from ccf.data.continuous_fused_input import prepare_continuous
+from ccf.scheduling.fused_scheduler import FusedReplay, Model
+from ccf.experiments.provenance import source_hashes
 
 VARIANTS = {
     'full': {},
@@ -79,13 +80,12 @@ def worker(root, case, variant, limit):
         model = model_for(variant)
         files = [root / n for n in ('manifest.json', 'machines.csv', 'training.csv')]
         files += [root / w['file'] for w in manifest['windows']]
-        code = Path(__file__).resolve().parent
         write_json(case / 'protocol.json', dict(variant=variant, model=asdict(model), policy='ours',
                    policy_seed=0, scenario='high', seed=0, initial_state='empty',
                    machine_fraction=1, arrival_scale=1, limit=limit, tasks=len(tasks),
                    machines=len(machines), python=sys.version, numpy=numpy.__version__,
                    host=platform.node(), input_sha256={p.name: sha(p) for p in files},
-                   code_sha256={p.name: sha(p) for p in sorted(code.glob('*.py'))}))
+                   code_sha256=source_hashes()))
         update(stage='replay', total=len(tasks), last_progress=time.time())
         last = [0.0, -1]
         def progress(arrived, decided, waiting, running):
@@ -132,7 +132,7 @@ def supervise(root, output, workers, limit):
             case_name = v if attempt == 0 else f'{v}_retry{attempt}'
             (output / w).mkdir(exist_ok=True)
             log = (output / w / (case_name + '.log')).open('w')
-            cmd = [sys.executable, '-X', 'faulthandler', '-m', 'ccf.ablation_experiment', 'worker', '--root', str(root / ('window_' + w + '_only')),
+            cmd = [sys.executable, '-X', 'faulthandler', '-m', 'ccf.experiments.ablation_experiment', 'worker', '--root', str(root / ('window_' + w + '_only')),
                    '--output', str(output / w / case_name), '--variant', v]
             if limit: cmd += ['--limit', str(limit)]
             proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env)

@@ -6,7 +6,7 @@ from collections import defaultdict
 
 import numpy as np
 
-from .behavior_gnn_numpy import BehaviorGNN, FEATURES, NUMERIC, _category
+from ccf.models.behavior_gnn_numpy import BehaviorGNN, FEATURES, NUMERIC, _category
 
 MODELS = ('global_median', 'median', 'numeric_ridge', 'ridge', 'graph_zero', 'gnn')
 

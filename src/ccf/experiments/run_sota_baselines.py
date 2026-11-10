@@ -14,11 +14,11 @@ import json
 import time
 from pathlib import Path
 
-from .audit_fused_scheduler import audit
-from .ccf_replay_v2 import load_csv
-from .continuous_fused_input import prepare_continuous
-from .fused_scheduler import Model
-from .sota_baselines import rubick_schedule, espresso_schedule
+from ccf.scheduling.audit_fused_scheduler import audit
+from ccf.scheduling.ccf_replay_v2 import load_csv
+from ccf.data.continuous_fused_input import prepare_continuous
+from ccf.scheduling.fused_scheduler import Model
+from ccf.baselines.sota_baselines import rubick_schedule, espresso_schedule
 
 
 def sha(path):

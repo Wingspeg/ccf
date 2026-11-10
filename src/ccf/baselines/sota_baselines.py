@@ -15,7 +15,7 @@ import math
 from collections import defaultdict
 from typing import Dict, List, Tuple
 
-from .task_resource_graph import gpu_compatible
+from ccf.scheduling.task_resource_graph import gpu_compatible
 
 
 def rubick_schedule(tasks: List[dict], machines: List[dict], model) -> List[dict]:

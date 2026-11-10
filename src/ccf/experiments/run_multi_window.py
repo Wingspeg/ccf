@@ -29,7 +29,7 @@ def run_method(method, data_dir, output_dir, window_name):
     if method in ("rubick", "espresso"):
         script = "run_sota_baselines.py"
         cmd = [
-            sys.executable, "-m", "ccf." + script.removesuffix(".py"),
+            sys.executable, "-m", "ccf.experiments." + script.removesuffix(".py"),
             "--inputs", str(data_dir),
             "--output", str(output_dir),
             "--methods", method,
@@ -37,7 +37,7 @@ def run_method(method, data_dir, output_dir, window_name):
     else:
         script = "run_single_method_parallel.py"
         cmd = [
-            sys.executable, "-m", "ccf." + script.removesuffix(".py"),
+            sys.executable, "-m", "ccf.experiments." + script.removesuffix(".py"),
             "--root", str(data_dir),
             "--output", str(output_dir),
             "--method", method,
@@ -80,8 +80,8 @@ def main():
     parser.add_argument("--workers", type=int, default=7, help="Parallel workers")
     args = parser.parse_args()
 
-    data_dir = Path(args.data_dir)
-    output_base = Path(args.output_base)
+    data_dir = Path(args.data_dir).resolve()
+    output_base = Path(args.output_base).resolve()
     output_dir = output_base / args.window
     output_dir.mkdir(parents=True, exist_ok=True)
 

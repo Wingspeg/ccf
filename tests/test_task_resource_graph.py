@@ -1,6 +1,6 @@
 import unittest
 
-from ccf.task_resource_graph import TaskResourceGraph
+from ccf.scheduling.task_resource_graph import TaskResourceGraph
 
 
 def machine(mid, cabin, trusted, cpu=4):

@@ -3,7 +3,7 @@ import math
 import statistics
 from collections import Counter, defaultdict
 
-from .task_resource_graph import RESOURCES, gpu_compatible
+from ccf.scheduling.task_resource_graph import RESOURCES, gpu_compatible
 
 
 def audit(tasks, machines, rows, model, background=()):

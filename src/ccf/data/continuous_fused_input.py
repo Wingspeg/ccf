@@ -8,7 +8,7 @@ import json
 import math
 from pathlib import Path
 
-from .ccf_replay_v2 import load_csv, prepare_rows
+from ccf.scheduling.ccf_replay_v2 import load_csv, prepare_rows
 
 
 def prepare_continuous(root, scenario="high", seed=0, max_tasks=None):

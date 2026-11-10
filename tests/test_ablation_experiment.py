@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
-from ccf.ablation_experiment import VARIANTS, model_for
-from ccf.fused_scheduler import FusedReplay
+from ccf.experiments.ablation_experiment import VARIANTS, model_for
+from ccf.scheduling.fused_scheduler import FusedReplay
 from test_fused_scheduler import machine, task
 
 class AblationTests(unittest.TestCase):

@@ -20,7 +20,7 @@ import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from .behavior_models import MODELS, make_model
+from ccf.models.behavior_models import MODELS, make_model
 
 
 VERSION = "ccf-replay-v2.4"

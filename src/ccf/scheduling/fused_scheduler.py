@@ -10,7 +10,7 @@ import math
 import random
 import statistics
 
-from .task_resource_graph import RESOURCES, TaskResourceGraph
+from ccf.scheduling.task_resource_graph import RESOURCES, TaskResourceGraph
 
 
 @dataclass(frozen=True)

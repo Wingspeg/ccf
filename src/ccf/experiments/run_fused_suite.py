@@ -9,9 +9,9 @@ import hashlib
 import json
 from pathlib import Path
 
-from .audit_fused_scheduler import audit
-from .ccf_replay_v2 import load_csv, prepare
-from .fused_scheduler import FusedReplay, Model
+from ccf.scheduling.audit_fused_scheduler import audit
+from ccf.scheduling.ccf_replay_v2 import load_csv, prepare
+from ccf.scheduling.fused_scheduler import FusedReplay, Model
 
 
 def main():

@@ -8,7 +8,7 @@ import math
 import sqlite3
 from pathlib import Path
 
-from .ccf_replay_v2 import atomic_json, write_csv
+from ccf.scheduling.ccf_replay_v2 import atomic_json, write_csv
 
 
 VALID = """duration_s > 0 AND arrival_time IS NOT NULL

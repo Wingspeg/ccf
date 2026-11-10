@@ -1,7 +1,7 @@
 import unittest
 
-from ccf.audit_fused_scheduler import audit
-from ccf.fused_scheduler import FusedReplay, Model
+from ccf.scheduling.audit_fused_scheduler import audit
+from ccf.scheduling.fused_scheduler import FusedReplay, Model
 
 
 def machine(mid, trusted, cabin="a", cpu=1, memory=1):
