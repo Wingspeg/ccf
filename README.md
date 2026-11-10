@@ -97,14 +97,25 @@ snapshot; numerical identity with results produced by a different snapshot is
 not assumed. Dataset preparation and full-scale experiments have not been
 re-executed as part of packaging this repository.
 
-## Layout
+## Project Structure
 
-- `src/ccf/data/`: trace ingestion and experiment input preparation.
-- `src/ccf/models/`: workload behavior models.
-- `src/ccf/scheduling/`: scheduler, resource graph, replay and audit.
-- `src/ccf/baselines/`: literature-inspired baseline implementations.
-- `src/ccf/experiments/`: comparison and ablation experiment runners.
-- `tests/`: scheduler, graph and ablation unit tests.
-- `data/` and `results/`: local-only paths, excluded from version control.
+```text
+.
+├── src/ccf/
+│   ├── baselines/    # Literature-inspired baseline implementations
+│   ├── data/         # Trace processing and experiment input preparation
+│   ├── experiments/  # Comparison and ablation runners, provenance tracking
+│   ├── models/       # Workload behavior models
+│   └── scheduling/   # Scheduler, resource graph, replay and audit
+├── tests/            # Scheduler, graph, ablation and provenance tests
+├── pyproject.toml    # Package configuration and dependencies
+├── LICENSE           # MIT license terms
+└── README.md
+```
 
-The project is distributed under the terms in `LICENSE`.
+The `data/` and `results/` directories are created locally as needed and are
+excluded from version control.
+
+## License
+
+[MIT](LICENSE) © 2026 Wingspeg.
