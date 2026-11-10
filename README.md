@@ -15,16 +15,18 @@
 
 CCF schedules trace-driven workloads across heterogeneous computing resources.
 The simulator maintains a task-resource graph and selects feasible placements
-using resource load, predicted task duration, cabin pressure, modeled
-communication cost, and the opportunity cost of consuming resources needed by
-waiting tasks. The scheduler also models trusted-resource reservation and
-sharing for security-sensitive tasks.
+using resource load, historical workload-duration statistics, cabin pressure,
+modeled communication cost, and the opportunity cost of consuming resources
+needed by waiting tasks. Duration estimates use historical workload medians;
+an empirical 90th percentile contributes to sharing-risk estimation. The
+scheduler also models trusted-resource reservation and sharing for
+security-sensitive tasks.
 
 The repository includes the scheduling simulator, trace preparation,
 baseline comparisons, and paired ablations. It does not contain the raw trace,
 derived datasets, or experimental results.
 
-### Comparison methods
+### Internal baselines
 
 | Method | Description |
 | --- | --- |
@@ -33,8 +35,16 @@ derived datasets, or experimental results.
 | `secure_first_fit` | Security-aware first feasible placement. |
 | `secure_random_fit` | Seeded random selection among feasible placements. |
 | `secure_locality` | Security-aware placement prioritizing job locality. |
+
+### Literature-inspired comparisons
+
+| Method | Description |
+| --- | --- |
 | `rubick` | Simulator adaptation inspired by Rubick. |
 | `espresso` | Simulator adaptation inspired by Espresso. |
+
+These two implementations are adapted heuristics in this simulator, not the
+authors' original systems.
 
 ### Ablation variants
 
@@ -145,8 +155,8 @@ Clusters," USENIX NSDI, 2022. Dataset use is subject to its source terms.
 
 ## Experiments
 
-Run the proposed method, four scheduling baselines, and two literature-inspired
-adaptations on a single window:
+The evaluation uses windows 00, 03 and 07. Run the proposed method, four
+internal baselines, and two literature-inspired adaptations on a single window:
 
 ```sh
 python -m ccf.experiments.run_multi_window --window window_00 \
@@ -157,8 +167,10 @@ python -m ccf.experiments.run_multi_window --window window_00 \
 The Rubick and Espresso implementations are adaptations to this simulator,
 not the authors' original code. Consult `src/ccf/baselines/sota_baselines.py` for their
 implemented assumptions. Run the command separately for each window. The
-multi-method runner launches the seven methods concurrently and writes each
-method's assignments, metrics, and summary under the output directory.
+multi-method runner launches up to seven methods concurrently and writes each
+method's assignments, metrics, and summary under the output directory. Each
+method has a two-hour timeout; full-window runs may require a longer timeout or
+separate execution.
 
 Run the full method and five ablations on windows 00, 03 and 07:
 
@@ -174,11 +186,12 @@ worker logs and automatic retries help diagnose failures. Each completed case
 includes an independent audit, input and code hashes, and metrics. Full-scale
 runs can take significant time and resources.
 
-The comparison and ablation runners use the parameters specified in their
-respective source files. The ablation uses a corrected shared scheduler
-snapshot; numerical identity with results produced by a different snapshot is
-not assumed. Dataset preparation and full-scale experiments have not been
-re-executed as part of packaging this repository.
+The released scheduler uses the same corrected core as the paired ablation
+snapshot. The manuscript's reported comparison tables were generated with
+earlier scheduler snapshots, so these commands are not verified to reproduce
+those exact table values. The comparison and ablation runners use the
+parameters specified in their respective source files. Full-scale experiments
+have not been rerun as part of packaging this repository.
 
 ---
 

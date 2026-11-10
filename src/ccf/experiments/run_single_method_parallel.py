@@ -43,10 +43,11 @@ def run_single_method(root, output, method, task_limit=None):
     inputs = [root / name for name in ("manifest.json", "machines.csv", "training.csv")]
     inputs.extend(root / window["file"] for window in windows)
 
+    model = improved_ours_model() if method == "ours" else pilot_model()
     protocol = dict(role="parallel_single_method", method=method,
                     expected_tasks=expected, machine_fraction=1.0, arrival_scale=1.0,
                     initial_state="empty_at_evaluation_start", scenario="high", seed=0,
-                    model=asdict(pilot_model()),
+                    model=asdict(model),
                     policy_seed=0, executable=sys.executable,
                     python=sys.version, task_limit=task_limit,
                     input_hashes={p.name: sha(p) for p in inputs},
@@ -68,7 +69,6 @@ def run_single_method(root, output, method, task_limit=None):
             raise ValueError("训练数据必须在截止时间之前")
 
         print(f"[{method}] 加载任务和机器...")
-        model = improved_ours_model() if method == "ours" else pilot_model()
         tasks, machines = prepare_continuous(root, max_tasks=expected)
 
         if len(tasks) != expected:
