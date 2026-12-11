@@ -1,4 +1,13 @@
 """Bounded engineering pilot, not a formal experiment or paper result."""
+
+import sys as _sys
+from pathlib import Path as _Path
+
+_SRC_ROOT = _Path(__file__).resolve().parents[2]
+if str(_SRC_ROOT) not in _sys.path:
+    _sys.path.insert(0, str(_SRC_ROOT))
+
+from ccf.core.paths import PROJECT_ROOT, module_path_for
 import argparse
 import concurrent.futures
 import csv
@@ -7,11 +16,10 @@ import json
 from pathlib import Path
 import time
 
-from ccf.scheduling.audit_fused_scheduler import audit
+from ccf.analysis.audit_fused_scheduler import audit
 from ccf.scheduling.ccf_replay_v2 import load_csv
 from ccf.data.continuous_fused_input import prepare_continuous
 from ccf.scheduling.fused_scheduler import FusedReplay, Model
-from ccf.experiments.provenance import source_hashes
 
 
 METHODS = ("secure_load", "secure_first_fit", "secure_random_fit", "secure_locality")
@@ -95,10 +103,13 @@ def run(root, output, limit, methods=METHODS, workers=4):
     output.mkdir(parents=True, exist_ok=False)
     inputs = [root / name for name in ("manifest.json", "machines.csv", "training.csv")]
     inputs.extend(root / window["file"] for window in manifest["windows"])
+    source = PROJECT_ROOT
+    code = [module_path_for(name) for name in ("run_continuous_pilot.py", "continuous_fused_input.py",
+            "ccf_replay_v2.py", "fused_scheduler.py", "task_resource_graph.py", "audit_fused_scheduler.py")]
     protocol = dict(role="engineering_pilot_not_paper_result", limit=limit, methods=methods,
                     machine_fraction=1.0, arrival_scale=1.0, seed=0, workers=workers,
                     input_hashes={p.name: sha(p) for p in inputs},
-                    code_hashes=source_hashes())
+                    code_hashes={p.name: sha(p) for p in code})
     (output / "protocol.json").write_text(json.dumps(protocol, indent=2) + "\n")
     cutoff = float(manifest["training_cutoff"])
     if float(manifest["windows"][0]["bin_start"]) < cutoff:

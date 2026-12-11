@@ -15,10 +15,30 @@ import math
 from collections import defaultdict
 from typing import Dict, List, Tuple
 
-from ccf.scheduling.task_resource_graph import gpu_compatible
+from ccf.scheduling.task_resource_graph import RESOURCES, gpu_compatible
+from ccf.scheduling.failure_model import FailurePlan
 
 
-def rubick_schedule(tasks: List[dict], machines: List[dict], model) -> List[dict]:
+def _failure_plan(tasks, machines, model, failures, plan=None):
+    """Build the shared outage schedule, or None when failures are disabled.
+
+    A caller that needs the resulting ledger can build the plan itself and
+    pass it in, so that every method is driven by one schedule object.
+    """
+    if plan is not None:
+        if failures:
+            raise ValueError("pass either failures or plan, not both")
+        return plan
+    if not failures:
+        return None
+    horizon_end = max(t["release"] for t in tasks) + model.max_wait
+    return FailurePlan([m["machine_id"] for m in machines],
+                       min(t["release"] for t in tasks),
+                       horizon_end, failures)
+
+
+def rubick_schedule(tasks: List[dict], machines: List[dict], model,
+                    failures=None, plan=None) -> List[dict]:
     """Rubick-style reconfigurability-aware scheduling (MLSys 2025).
 
     Core idea: Jobs can be reconfigured at runtime to use different parallelism
@@ -31,6 +51,12 @@ def rubick_schedule(tasks: List[dict], machines: List[dict], model) -> List[dict
     tasks get priority (security constraint), then we greedily allocate to
     maximize throughput.
 
+    With `failures` the same pre-registered outage schedule that `FusedReplay`
+    uses is applied: a crashed machine aborts the tasks running on it, and those
+    tasks return to the queue with their original arrival, so they stay bound by
+    their original waiting deadline. An aborted placement never becomes a result
+    row; every task yields exactly one row, its final outcome.
+
     Returns list of assignment rows compatible with the audit framework.
     """
     rows = []
@@ -42,9 +68,15 @@ def rubick_schedule(tasks: List[dict], machines: List[dict], model) -> List[dict
     jobs = defaultdict(lambda: defaultdict(int))  # job_name -> cabin -> count
 
     sorted_tasks = sorted(tasks, key=lambda t: (t["release"], -int(t["high_security"])))
+    plan = _failure_plan(tasks, machines, model, failures, plan)
 
     pending = []
-    running = []  # Min-heap: (finish_time, row_index)
+    running = []  # Min-heap: (finish_time, slot)
+    active = {}   # slot -> record of the placement currently in flight
+    # The slot is the placement's row index, never the task id: a task whose
+    # placement was aborted comes back with a new row index, so the stale
+    # completion event of the aborted placement can never release the
+    # resources of the placement that replaced it.
     task_idx = 0
     current_time = sorted_tasks[0]["release"] if sorted_tasks else 0
 
@@ -54,14 +86,35 @@ def rubick_schedule(tasks: List[dict], machines: List[dict], model) -> List[dict
         total_demand = cpu_demand + gpu_demand * 10
         return 1.0 / max(total_demand, 0.1)
 
+    def failure_bound(moment):
+        """Never step over an outage transition that is due earlier."""
+        if plan is None or plan.next_time() is None:
+            return moment
+        return min(moment, plan.next_time())
+
     while task_idx < len(sorted_tasks) or pending or running:
         while running and running[0][0] <= current_time:
-            finish_time, row_idx = heapq.heappop(running)
-            row = rows[row_idx]
-            mid = row["assigned_machine"]
-            available[mid]["cpu"] += row["effective_cpu"]
-            available[mid]["gpu"] += row["effective_gpu"]
-            available[mid]["memory"] += row["effective_memory"]
+            finish_time, slot = heapq.heappop(running)
+            record = active.pop(slot, None)
+            if record is None:
+                continue  # placement was aborted by a machine crash
+            mid = record["machine_id"]
+            available[mid]["cpu"] += record["cpu"]
+            available[mid]["gpu"] += record["gpu"]
+            available[mid]["memory"] += record["memory"]
+
+        if plan is not None:
+            for mid in plan.crash_due(current_time):
+                for slot in [s for s, r in active.items() if r["machine_id"] == mid]:
+                    record = active.pop(slot)
+                    available[mid]["cpu"] += record["cpu"]
+                    available[mid]["gpu"] += record["gpu"]
+                    available[mid]["memory"] += record["memory"]
+                    plan.record_abort(record["task"]["worker_name"], mid, record["start"],
+                                      current_time, [record[k] for k in RESOURCES],
+                                      record["sequence"])
+                    rows[record["row_index"]] = None
+                    pending.append(record["task"])
 
         while task_idx < len(sorted_tasks) and sorted_tasks[task_idx]["release"] <= current_time:
             pending.append(sorted_tasks[task_idx])
@@ -74,6 +127,7 @@ def rubick_schedule(tasks: List[dict], machines: List[dict], model) -> List[dict
                 current_time = sorted_tasks[task_idx]["release"]
             else:
                 break
+            current_time = failure_bound(current_time)
             continue
 
         pending.sort(key=lambda t: (-int(t["high_security"]), -sensitivity_slope(t)))
@@ -99,6 +153,8 @@ def rubick_schedule(tasks: List[dict], machines: List[dict], model) -> List[dict
             effective_memory = task["memory"] + (model.tee_memory_extra if task["high_security"] else 0)
 
             for mid, caps in available.items():
+                if plan is not None and mid in plan.down:
+                    continue
                 if (caps["cpu"] >= task["cpu"] and
                     caps["gpu"] >= task["gpu"] and
                     caps["memory"] >= effective_memory):
@@ -145,7 +201,7 @@ def rubick_schedule(tasks: List[dict], machines: List[dict], model) -> List[dict
                 finish_time += communication
 
                 row_idx = len(rows)
-                rows.append({
+                row = {
                     **task,
                     "status": "scheduled",
                     "assigned_machine": best_machine,
@@ -157,7 +213,16 @@ def rubick_schedule(tasks: List[dict], machines: List[dict], model) -> List[dict
                     "effective_cpu": task["cpu"],
                     "effective_gpu": task["gpu"],
                     "effective_memory": effective_memory,
-                })
+                }
+                if plan is not None:
+                    sequence = plan.next_sequence()
+                    row["placement_seq"] = sequence
+                else:
+                    sequence = None
+                rows.append(row)
+                active[row_idx] = dict(task=task, machine_id=best_machine, start=current_time,
+                                       sequence=sequence, row_index=row_idx,
+                                       cpu=task["cpu"], gpu=task["gpu"], memory=effective_memory)
                 heapq.heappush(running, (finish_time, row_idx))
 
                 pending.pop(i)
@@ -167,8 +232,7 @@ def rubick_schedule(tasks: List[dict], machines: List[dict], model) -> List[dict
         if not scheduled:
             next_arrival = sorted_tasks[task_idx]["release"] if task_idx < len(sorted_tasks) else float('inf')
             next_completion = running[0][0] if running else float('inf')
-            next_time = min(next_arrival, next_completion)
-
+            next_time = failure_bound(min(next_arrival, next_completion))
             if next_time == float('inf'):
                 for task in pending:
                     rows.append({
@@ -184,10 +248,13 @@ def rubick_schedule(tasks: List[dict], machines: List[dict], model) -> List[dict
 
             current_time = next_time
 
+    if plan is not None:
+        rows = [row for row in rows if row is not None]
     return rows
 
 
-def espresso_schedule(tasks: List[dict], machines: List[dict], model) -> List[dict]:
+def espresso_schedule(tasks: List[dict], machines: List[dict], model,
+                      failures=None, plan=None) -> List[dict]:
     """Espresso-style GPU heterogeneity-exploiting scheduling (INFOCOM 2025).
 
     Core idea: Exploit GPU heterogeneity by matching task requirements to the
@@ -198,6 +265,10 @@ def espresso_schedule(tasks: List[dict], machines: List[dict], model) -> List[di
     Adapted for CCF: We compute a "compute-memory ratio" for each task and
     match it to machines with similar ratios. High-security tasks get priority.
     The goal is to minimize resource fragmentation while maximizing utilization.
+
+    With `failures` the same pre-registered outage schedule that `FusedReplay`
+    uses is applied, with the same crash-and-requeue semantics as
+    `rubick_schedule`.
 
     Returns list of assignment rows compatible with the audit framework.
     """
@@ -226,9 +297,15 @@ def espresso_schedule(tasks: List[dict], machines: List[dict], model) -> List[di
     jobs = defaultdict(lambda: defaultdict(int))  # job_name -> cabin -> count
 
     sorted_tasks = sorted(tasks, key=lambda t: (t["release"], -int(t["high_security"])))
+    plan = _failure_plan(tasks, machines, model, failures, plan)
 
     pending = []
-    running = []  # Min-heap: (finish_time, row_index)
+    running = []  # Min-heap: (finish_time, slot)
+    active = {}   # slot -> record of the placement currently in flight
+    # The slot is the placement's row index, never the task id: a task whose
+    # placement was aborted comes back with a new row index, so the stale
+    # completion event of the aborted placement can never release the
+    # resources of the placement that replaced it.
     task_idx = 0
     current_time = sorted_tasks[0]["release"] if sorted_tasks else 0
 
@@ -236,15 +313,36 @@ def espresso_schedule(tasks: List[dict], machines: List[dict], model) -> List[di
         compute = task["cpu"] + task["gpu"] * 8
         return task["memory"] / max(compute, 1)
 
+    def failure_bound(moment):
+        """Never step over an outage transition that is due earlier."""
+        if plan is None or plan.next_time() is None:
+            return moment
+        return min(moment, plan.next_time())
+
     while task_idx < len(sorted_tasks) or pending or running:
         while running and running[0][0] <= current_time:
-            finish_time, row_idx = heapq.heappop(running)
-            row = rows[row_idx]
-            mid = row["assigned_machine"]
-            m = machine_lookup[mid]
-            m["available_cpu"] += row["effective_cpu"]
-            m["available_gpu"] += row["effective_gpu"]
-            m["available_memory"] += row["effective_memory"]
+            finish_time, slot = heapq.heappop(running)
+            record = active.pop(slot, None)
+            if record is None:
+                continue  # placement was aborted by a machine crash
+            m = machine_lookup[record["machine_id"]]
+            m["available_cpu"] += record["cpu"]
+            m["available_gpu"] += record["gpu"]
+            m["available_memory"] += record["memory"]
+
+        if plan is not None:
+            for mid in plan.crash_due(current_time):
+                for slot in [s for s, r in active.items() if r["machine_id"] == mid]:
+                    record = active.pop(slot)
+                    m = machine_lookup[mid]
+                    m["available_cpu"] += record["cpu"]
+                    m["available_gpu"] += record["gpu"]
+                    m["available_memory"] += record["memory"]
+                    plan.record_abort(record["task"]["worker_name"], mid, record["start"],
+                                      current_time, [record[k] for k in RESOURCES],
+                                      record["sequence"])
+                    rows[record["row_index"]] = None
+                    pending.append(record["task"])
 
         while task_idx < len(sorted_tasks) and sorted_tasks[task_idx]["release"] <= current_time:
             pending.append(sorted_tasks[task_idx])
@@ -257,6 +355,7 @@ def espresso_schedule(tasks: List[dict], machines: List[dict], model) -> List[di
                 current_time = sorted_tasks[task_idx]["release"]
             else:
                 break
+            current_time = failure_bound(current_time)
             continue
 
         pending.sort(key=lambda t: (-int(t["high_security"]), -task_ratio(t)))
@@ -284,6 +383,8 @@ def espresso_schedule(tasks: List[dict], machines: List[dict], model) -> List[di
             best_mismatch = float('inf')
 
             for m in machine_index:
+                if plan is not None and m["machine_id"] in plan.down:
+                    continue
                 if (m["available_cpu"] >= task["cpu"] and
                     m["available_gpu"] >= task["gpu"] and
                     m["available_memory"] >= effective_memory):
@@ -326,7 +427,7 @@ def espresso_schedule(tasks: List[dict], machines: List[dict], model) -> List[di
                 finish_time += communication
 
                 row_idx = len(rows)
-                rows.append({
+                row = {
                     **task,
                     "status": "scheduled",
                     "assigned_machine": best_machine["machine_id"],
@@ -338,7 +439,16 @@ def espresso_schedule(tasks: List[dict], machines: List[dict], model) -> List[di
                     "effective_cpu": task["cpu"],
                     "effective_gpu": task["gpu"],
                     "effective_memory": effective_memory,
-                })
+                }
+                if plan is not None:
+                    sequence = plan.next_sequence()
+                    row["placement_seq"] = sequence
+                else:
+                    sequence = None
+                rows.append(row)
+                active[row_idx] = dict(task=task, machine_id=best_machine["machine_id"],
+                                       start=current_time, sequence=sequence, row_index=row_idx,
+                                       cpu=task["cpu"], gpu=task["gpu"], memory=effective_memory)
                 heapq.heappush(running, (finish_time, row_idx))
 
                 scheduled_indices.append(i)
@@ -348,16 +458,16 @@ def espresso_schedule(tasks: List[dict], machines: List[dict], model) -> List[di
 
         if not pending:
             if task_idx < len(sorted_tasks):
-                current_time = sorted_tasks[task_idx]["release"]
+                current_time = failure_bound(sorted_tasks[task_idx]["release"])
             elif running:
-                current_time = running[0][0]
+                current_time = failure_bound(running[0][0])
             else:
                 break
         else:
             next_arrival = sorted_tasks[task_idx]["release"] if task_idx < len(sorted_tasks) else float('inf')
             next_completion = running[0][0] if running else float('inf')
 
-            next_time = min(next_arrival, next_completion)
+            next_time = failure_bound(min(next_arrival, next_completion))
             if next_time == float('inf'):
                 for task in pending:
                     rows.append({
@@ -373,4 +483,6 @@ def espresso_schedule(tasks: List[dict], machines: List[dict], model) -> List[di
 
             current_time = next_time
 
+    if plan is not None:
+        rows = [row for row in rows if row is not None]
     return rows

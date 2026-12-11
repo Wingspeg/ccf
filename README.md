@@ -1,101 +1,81 @@
 # CCF Scheduler
 
-> **Converging Computing Framework (CCF)** for coordinated scheduling in
-> computing power networks.
->
-> Companion code for *"A Converging Computing Framework of Coordinating and
-> Scheduling for Computing Power Networks"*.
+> **Converging Computing Framework (CCF)** — companion code for the manuscript
+> *"A Converging Scheduling Framework of Intelligent Computing and
+> Supercomputing for Computing Power Networks"* (CCF Transactions on High
+> Performance Computing, under review).
 
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
+This repository ships the authors' complete working code tree: the trace-driven
+simulator with the pre-registered machine-failure model, the CCF policy and four
+security-aware internal controls, two literature-inspired adapted heuristics
+(Rubick-style, Espresso-style), the ablation runner, the Alibaba trace data
+pipeline, independent audit and analysis tools, experiment orchestration
+scripts, regression tests, and the experiment record.
+
 ---
 
-## What is CCF?
+## Verification status (2026-12-11)
 
-CCF schedules trace-driven workloads across heterogeneous computing resources.
-The simulator maintains a task-resource graph and selects feasible placements
-using resource load, historical workload-duration statistics, cabin pressure,
-modeled communication cost, and the opportunity cost of consuming resources
-needed by waiting tasks. Duration estimates use historical workload medians;
-an empirical 90th percentile contributes to sharing-risk estimation. The
-scheduler also models trusted-resource reservation and sharing for
-security-sensitive tasks.
+- The **42 supplementary method–scenario runs** reported in the manuscript
+  (5% / 15% pre-registered outages, label seeds 1 / 2, the medium
+  trusted-capacity scenario, and the doubled arrival rate) were re-executed
+  with exactly this code on the authors' server between 2026-12-08 and
+  2026-12-11. Every cell passed the programmatic audit of capacity, trust, and
+  accounting invariants (`probe/check_case.py`).
+- **Six cells were verified byte-identical under full re-execution**: the 0%
+  outage runs of CCF, secure load, Rubick-style, and Espresso-style;
+  `m66_05/ours`; and `e1_medium/secure_first_fit`.
+- The nine core files below have SHA-256 hashes **identical to the
+  `code_hashes` recorded in the re-execution protocols**:
 
-The repository includes the scheduling simulator, trace preparation,
-baseline comparisons, and paired ablations. It does not contain the raw trace,
-derived datasets, or experimental results.
-
-### Internal baselines
-
-| Method | Description |
+| File | SHA-256 |
 | --- | --- |
-| `ours` | CCF scheduling with graph, behavior, cabin and communication terms. |
-| `secure_load` | Security-aware placement based on projected resource load. |
-| `secure_first_fit` | Security-aware first feasible placement. |
-| `secure_random_fit` | Seeded random selection among feasible placements. |
-| `secure_locality` | Security-aware placement prioritizing job locality. |
+| `src/ccf/experiments/run_single_method_parallel.py` | `b161333bc4286fbd2c2b5ddf6c5eda9db1e82a8b10c31e91adc64a6ebd23b61d` |
+| `src/ccf/experiments/run_continuous_pilot.py` | `9e61045c32274b61e2bc38a119ca6cfe50ec2680a8278e52ecf1e71a837a4f59` |
+| `src/ccf/data/continuous_fused_input.py` | `93b6c59df8a4295004b54a8392f43c6198db7f8380b437c7da417935c92bee8b` |
+| `src/ccf/scheduling/ccf_replay_v2.py` | `6bfbbd082491dac334bbf3e7e38dd1056a39427416910d8a37cb309063aa69a8` |
+| `src/ccf/scheduling/fused_scheduler.py` | `32ecc2995aacb00fe7ec1f3770868a081d2d10950ddde1743039aaae79b5dc81` |
+| `src/ccf/scheduling/task_resource_graph.py` | `4f55282ffd9374da3288435edcbafe32539c4feceba09b3d68c30e92a6a34c56` |
+| `src/ccf/analysis/audit_fused_scheduler.py` | `f11df15e45681bb0e1ae673e48da892acf614fc74fa37a2c3f90d6faa4e79e79` |
+| `src/ccf/models/behavior_models.py` | `093502f1a2bcbe8b2181fc5915b65beca05d94e4baad1a0b84a237ac73f7741a` |
+| `src/ccf/models/behavior_gnn_numpy.py` | `fc623b192838bde16d17bf491c40681f351c1e9045d3433058e878f8d8d3d3af` |
 
-### Literature-inspired comparisons
-
-| Method | Description |
-| --- | --- |
-| `rubick` | Simulator adaptation inspired by Rubick. |
-| `espresso` | Simulator adaptation inspired by Espresso. |
-
-These two implementations are adapted heuristics in this simulator, not the
-authors' original systems.
-
-### Ablation variants
-
-| Variant | Change from the full method |
-| --- | --- |
-| `full` | All modeled components enabled. |
-| `no_graph` | Remove the graph opportunity-loss score. |
-| `no_behavior` | Disable the behavior score and graph duration estimates. |
-| `no_cabin_pressure` | Remove the cabin-pressure score. |
-| `no_communication_score` | Remove communication from placement scoring. |
-| `no_trusted_sharing_protection` | Disable reservation and sharing-risk protection. |
-
-The ablations change scheduling decisions, while the simulator continues to
-account for modeled security and communication costs.
+- The primary three-window comparison tables were generated before this
+  packaging. For the four methods listed above, re-execution with this code
+  reproduces the reported primary-window assignments bit-identically (the 0%
+  outage verification). The remaining primary-window cells carry audit and
+  hash self-consistency evidence; the evidence tiers are documented in
+  `EXPERIMENT_RECORD.md` §4.
+- The raw trace, derived datasets, and result files are **not** shipped; the
+  data pipeline below rebuilds the inputs from the public trace.
 
 ---
 
 ## Project layout
 
 ```text
-ccf/
 ├── src/ccf/
-│   ├── baselines/                # Literature-inspired baseline implementations
-│   │   └── sota_baselines.py
-│   ├── data/                     # Trace processing and experiment inputs
-│   │   ├── clean_alibaba_v2020.py
-│   │   ├── enrich_alibaba_v2020.py
-│   │   ├── build_paper_v2_inputs.py
-│   │   ├── continuous_fused_input.py
-│   │   └── select_windows.py
-│   ├── experiments/              # Comparison and ablation runners
-│   │   ├── ablation_experiment.py
-│   │   ├── provenance.py
-│   │   ├── run_multi_window.py
-│   │   ├── run_single_method_parallel.py
-│   │   ├── run_sota_baselines.py
-│   │   ├── run_continuous_full.py
-│   │   ├── run_continuous_pilot.py
-│   │   └── run_fused_suite.py
-│   ├── models/                   # Workload behavior models
-│   └── scheduling/               # Scheduler, graph, replay and audit
-├── tests/                        # Unit tests
-├── pyproject.toml                # Package configuration and dependencies
-├── LICENSE                       # MIT license terms
-└── README.md
+│   ├── core/          # Protocol fingerprints and path infrastructure
+│   ├── scheduling/    # Simulator, task-resource graph, replay, failure model
+│   ├── models/        # Workload behavior / duration models
+│   ├── baselines/     # Adapted literature heuristics and other controls
+│   ├── data/          # Alibaba trace cleaning and experiment input builders
+│   ├── experiments/   # Runners: single method, SOTA, multi-window, ablation
+│   ├── analysis/      # Independent audits, diagnostics, result analysis
+│   ├── tables/        # Paper table generation and manuscript checks
+│   └── handover/      # Offline handover and asset audit tools
+├── tests/             # unittest regression suite (142 tests)
+├── scripts/           # Shell launchers for experiment suites
+├── probe/             # Orchestration queues, per-case validation, diagnostics
+├── EXPERIMENT_RECORD.md  # Full re-run campaign log and evidence tiers (Chinese)
+└── pyproject.toml
 ```
 
 The `data/` and `results/` directories are created locally as needed and are
 excluded from version control.
-
----
 
 ## Installation
 
@@ -138,9 +118,8 @@ python -m ccf.data.select_windows --inputs data/inputs --output data/windows \
 The exporter places the training cutoff at 20% of the trace's valid arrival
 time span, selects up to 10,000 eligible earlier training records by default,
 and splits the remaining span into eight time windows. Its manifest records the
-selection and row counts. `select_windows` copies the common inputs and one
-window into each independent directory; it requires additional disk space.
-Processing the complete trace requires substantial disk space and memory.
+selection and row counts. Processing the complete trace requires substantial
+disk space and memory.
 
 Security labels, trust, logical cabins and deadlines are derived or simulated;
 they are not measurements of security hardware in the Alibaba trace. Network
@@ -155,45 +134,70 @@ Clusters," USENIX NSDI, 2022. Dataset use is subject to its source terms.
 
 ## Experiments
 
-The evaluation uses windows 00, 03 and 07. Run the proposed method, four
-internal baselines, and two literature-inspired adaptations on a single window:
+### CCF and the internal controls (all stress axes)
+
+```sh
+python -m ccf.experiments.run_single_method_parallel \
+  --root data/windows/window_00_only --output results/m66_05/ours --method ours \
+  --scenario high --seed 0 \
+  --failure-seed 1 --failure-fraction 0.05 --failure-start 0.3 --failure-end 0.6
+```
+
+Methods: `ours` (CCF), `secure_load`, `secure_first_fit`, `secure_random_fit`,
+`secure_locality`. Axis flags:
+
+- **Pre-registered outages**: `--failure-seed 1 --failure-fraction 0.05`
+  (or `0.15`) `--failure-start 0.3 --failure-end 0.6`. Machines go down at 30%
+  of the evaluation horizon and recover at 60%; the failing set is fixed by a
+  seed namespace independent of the label draws, and the 15% set is a strict
+  superset of the 5% set. Semantics are crash-and-requeue.
+- **Label draws**: `--seed 1` / `--seed 2` (label counts stay fixed).
+- **Medium trusted-capacity scenario**: `--scenario medium`.
+- **Doubled arrival rate**: `--arrival-scale 0.5` (release timestamps are
+  multiplied by this factor, halving inter-arrival times).
+
+### Adapted literature-inspired heuristics
+
+```sh
+python -m ccf.experiments.run_sota_baselines \
+  --inputs data/windows/window_00_only --output results/m66_05/sota \
+  --methods rubick espresso \
+  --failure-seed 1 --failure-fraction 0.05 --failure-start 0.3 --failure-end 0.6
+```
+
+The same axis flags apply. These two implementations are **adaptations** of
+the published placement rules to this simulator, not the authors' original
+systems; consult `src/ccf/baselines/sota_baselines.py` for their implemented
+assumptions.
+
+### Multi-window comparison and ablation
 
 ```sh
 python -m ccf.experiments.run_multi_window --window window_00 \
   --data-dir data/windows/window_00_only --output-base results/comparison \
   --workers 7
-```
 
-The Rubick and Espresso implementations are adaptations to this simulator,
-not the authors' original code. Consult `src/ccf/baselines/sota_baselines.py` for their
-implemented assumptions. Run the command separately for each window. The
-multi-method runner launches up to seven methods concurrently and writes each
-method's assignments, metrics, and summary under the output directory. Each
-method has a two-hour timeout; full-window runs may require a longer timeout or
-separate execution.
-
-Run the full method and five ablations on windows 00, 03 and 07:
-
-```sh
 python -m ccf.experiments.ablation_experiment supervise --root data/windows \
   --output results/ablation --workers 18
 ```
 
-The output directory must not already exist. For a small pipeline check, use
-`--limit 100`; limited runs are pilots, not the full-window experiments.
-During execution, `status.json` and per-case `progress.json` record progress;
-worker logs and automatic retries help diagnose failures. Each completed case
-includes an independent audit, input and code hashes, and metrics. Full-scale
-runs can take significant time and resources.
+Ablation variants: `full`, `no_graph`, `no_behavior`, `no_cabin_pressure`,
+`no_communication_score`, `no_trusted_sharing_protection`. The ablations change
+scheduling decisions while the simulator continues to account for modeled
+security and communication costs. For a small pipeline check use `--limit 100`;
+limited runs are pilots, not the full-window experiments.
 
-The released scheduler uses the same corrected core as the paired ablation
-snapshot. The manuscript's reported comparison tables were generated with
-earlier scheduler snapshots, so these commands are not verified to reproduce
-those exact table values. The comparison and ablation runners use the
-parameters specified in their respective source files. Full-scale experiments
-have not been rerun as part of packaging this repository.
+### Per-case validation
 
----
+```sh
+python probe/check_case.py results/m66_05/ours
+```
+
+Each completed case carries an independent audit, input and code hashes, and
+metrics; `check_case.py` re-validates capacity, trust, and accounting
+invariants against the recorded assignments. Full-window runs can take
+significant time and resources (the doubled-arrival-rate CCF cell required
+roughly 21–24 hours on the authors' server).
 
 ## Testing
 
@@ -201,10 +205,15 @@ have not been rerun as part of packaging this repository.
 python -m unittest discover -s tests -v
 ```
 
-The tests cover scheduler constraints and event replay, task-resource graph
-updates, ablation switches, independent audits, and source provenance.
+The tests cover scheduler constraints and event replay, the failure model,
+task-resource graph updates, ablation switches, independent audits, and source
+provenance.
 
----
+## Experiment record
+
+`EXPERIMENT_RECORD.md` (Chinese) documents the full 2026-12 re-run campaign:
+the 42-cell supplementary grid, the byte-identical double-run evidence, the
+incident log, and the evidence tiers behind every reported number.
 
 ## License
 

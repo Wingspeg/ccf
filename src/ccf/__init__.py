@@ -1,1 +1,1 @@
-"""Trace-driven scheduling experiments."""
+"""CCF 调度实验代码：调度核心、行为模型、数据构建、基线、实验驱动、分析与表格。"""

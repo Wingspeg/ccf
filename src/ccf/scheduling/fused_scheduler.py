@@ -5,6 +5,7 @@ All times and resource quantities use the same units as the input trace.
 """
 from collections import defaultdict
 from dataclasses import dataclass
+import hashlib
 import heapq
 import math
 import random
@@ -55,7 +56,8 @@ class FusedReplay:
                 "secure_isolated", "secure_first_fit", "secure_random_fit", "ours")
     STREAMING_BASELINES = ("secure_load", "secure_first_fit", "secure_random_fit", "secure_locality")
 
-    def __init__(self, tasks, machines, training, model, policy="dynamic", background=(), policy_seed=0):
+    def __init__(self, tasks, machines, training, model, policy="dynamic", background=(), policy_seed=0,
+                 failures=None):
         if policy not in self.POLICIES:
             raise ValueError("unknown sharing policy")
         self.model, self.policy = model, policy
@@ -106,6 +108,23 @@ class FusedReplay:
         self._trusted_totals = [sum(m[k] for m in self.graph.machines.values() if m["trusted"])
                                 for k in RESOURCES]
         self.start_time = self.tasks[0]["release"]
+        # Failure state. With `failures=None` every structure below stays empty
+        # and the replay is identical to a run without this feature.
+        self._by_id = {t["worker_name"]: t for t in self.tasks}
+        self._placement_start = {}
+        self._placement_seq = 0
+        self._placement_seq_by_id = {}
+        self._row_index = {}
+        self.down = set()
+        self.failure_ledger = []
+        self.machine_outages = []
+        self._failure_events = []
+        self._failure_cursor = 0
+        self.failure_spec = dict(failures) if failures else None
+        if failures:
+            if background:
+                raise ValueError("machine failures cannot be combined with initial background occupancy")
+            self._failure_events = self._build_failure_schedule(failures)
         for item in background:
             mid = item["machine_id"]
             demand = [float(item[k]) for k in RESOURCES]
@@ -120,6 +139,106 @@ class FusedReplay:
         for mid, m in self.graph.machines.items():
             if any(self.used[mid][i] > m[k] + 1e-9 for i, k in enumerate(RESOURCES)):
                 raise ValueError("background exceeds machine capacity")
+
+    def _build_failure_schedule(self, spec):
+        """Deterministic, pre-registered machine outage schedule.
+
+        The failing machines are fixed by a dedicated seed namespace that is
+        independent of the security/trust label draws, and the outage interval
+        is fixed as fractions of the evaluation horizon. Nothing here reads
+        scheduler state, so every method sees the same outages at the same
+        times.
+        """
+        for key in ("seed", "fraction", "start", "end"):
+            if key not in spec:
+                raise ValueError(f"failure spec requires {key}")
+        seed, fraction = spec["seed"], spec["fraction"]
+        start, end = spec["start"], spec["end"]
+        if not isinstance(seed, int) or isinstance(seed, bool):
+            raise ValueError("failure seed must be an integer")
+        if not 0 < fraction <= 1 or not 0 <= start < end <= 1:
+            raise ValueError("invalid failure fraction or interval")
+        horizon_end = max(t["release"] for t in self.tasks) + self.model.max_wait
+        t_down = self.start_time + start * (horizon_end - self.start_time)
+        t_up = self.start_time + end * (horizon_end - self.start_time)
+        ranked = sorted(self.graph.machines,
+                        key=lambda mid: hashlib.sha256(f"{seed}/failure/{mid}".encode()).digest())
+        count = max(1, math.floor(len(ranked) * fraction + 0.5))
+        events = []
+        self.machine_outages = []
+        for mid in ranked[:count]:
+            events.append((t_down, "down", mid))
+            events.append((t_up, "up", mid))
+            self.machine_outages.append((mid, t_down, t_up))
+        events.sort(key=lambda event: (event[0], event[1], event[2]))
+        return events
+
+    def _next_failure_time(self):
+        if self._failure_cursor < len(self._failure_events):
+            return self._failure_events[self._failure_cursor][0]
+        return None
+
+    def _apply_failures(self, now, requeue):
+        """Apply every outage transition due at `now`.
+
+        A crashed machine releases the occupancy of the tasks running on it and
+        returns those tasks to the waiting queue with their original arrival
+        time, so they remain bound by their original waiting deadline. Each
+        aborted placement is recorded in `failure_ledger` and never becomes a
+        result row; a task yields exactly one row, its final outcome.
+        """
+        changed = False
+        while (self._failure_cursor < len(self._failure_events)
+               and self._failure_events[self._failure_cursor][0] <= now):
+            _, kind, mid = self._failure_events[self._failure_cursor]
+            self._failure_cursor += 1
+            changed = True
+            if kind == "up":
+                self.down.discard(mid)
+                continue
+            self.down.add(mid)
+            kept = []
+            for entry in self.running:
+                finish, serial, entry_mid, demand, task_id = entry
+                if entry_mid != mid:
+                    kept.append(entry)
+                    continue
+                for i, amount in enumerate(demand):
+                    self.used[mid][i] -= amount
+                    if abs(self.used[mid][i]) < 1e-9:
+                        self.used[mid][i] = 0.0
+                if task_id is None:
+                    raise ValueError("background occupancy cannot survive a machine failure")
+                self.failure_ledger.append(dict(task_id=task_id, machine_id=mid,
+                                                start_time=self._placement_start.pop(task_id),
+                                                crash_time=now,
+                                                placement_seq=self._placement_seq_by_id.pop(task_id),
+                                                demand=[float(x) for x in demand]))
+                self.graph.observe_interruption(task_id)
+                index = self._row_index.pop(task_id, None)
+                if index is not None:
+                    self.rows[index] = None
+                requeue.append(self._by_id[task_id])
+            self.running = kept
+            heapq.heapify(self.running)
+        if changed:
+            self._invalidate_edge_cache()
+        return changed
+
+    def _record(self, row, seq=None):
+        """Append a task's result row. Rows stay in final-placement order.
+
+        A task whose placement was aborted has its earlier row withdrawn at
+        crash time. When failures are enabled the row also carries the global
+        placement sequence number, so the audit can rebuild the same-job cabin
+        history across aborted and final placements instead of inferring it
+        from row order. Without failures the column is absent and the output is
+        byte-identical to a run made before this feature existed.
+        """
+        if self.failure_spec and seq is not None:
+            row["placement_seq"] = seq
+        self._row_index[row["worker_name"]] = len(self.rows)
+        self.rows.append(row)
 
     def _push(self, finish, mid, demand, task_id):
         self.serial += 1
@@ -158,7 +277,7 @@ class FusedReplay:
         task_id = task["worker_name"]
         edges = self._edge_cache.get(task_id)
         if edges is None:
-            edges = self.graph.candidate_edges(self._demand(task), self.used)
+            edges = self.graph.candidate_edges(self._demand(task), self.used, self.down)
             self._edge_cache[task_id] = edges
         return edges
 
@@ -185,7 +304,7 @@ class FusedReplay:
                 signature = (waiting_demand["high_security"], waiting_demand.get("requested_gpu_type") or "",
                              *(waiting_demand[key] for key in RESOURCES))
                 if signature not in edge_groups:
-                    edge_groups[signature] = self.graph.feasible_edges(waiting_demand, self.used)
+                    edge_groups[signature] = self.graph.feasible_edges(waiting_demand, self.used, self.down)
                 waiting_edges[waiting["worker_name"]] = edge_groups[signature]
             graph_info = self.graph.opportunity_loss(
                 demand, [self._demand(t) for t in pending], self.used,
@@ -264,8 +383,12 @@ class FusedReplay:
             raise ValueError("replay instances cannot be reused")
         self._progress = progress
         if self.policy in self.STREAMING_BASELINES:
-            return self._run_streaming_baseline()
-        return self._run_event_replay()
+            rows = self._run_streaming_baseline()
+        else:
+            rows = self._run_event_replay()
+        if self.failure_ledger:
+            self.rows = [row for row in rows if row is not None]
+        return self.rows
 
     def _run_streaming_baseline(self):
         """Exact FIFO/backfill replay for baselines with state-independent choices.
@@ -288,12 +411,18 @@ class FusedReplay:
                 self._invalidate_edge_cache()
                 resource_changed = True
 
+            requeue = []
+            if self._apply_failures(now, requeue):
+                resource_changed = True
+
             arrivals = []
             while position < len(self.tasks) and self.tasks[position]["release"] <= now:
                 task = self.tasks[position]
                 self.graph.observe_arrival(task)
                 arrivals.append(task)
                 position += 1
+            if requeue:
+                pending.extend(requeue)
 
             if not resource_changed:
                 # With unchanged capacity, expired waiting tasks cannot become
@@ -302,8 +431,8 @@ class FusedReplay:
                 while pending and now >= pending[0]["release"] + self.model.max_wait:
                     task = pending.pop(0)
                     self.graph.observe_rejection(task["worker_name"])
-                    self.rows.append(dict(task, status="rejected", decision_time=now,
-                                          reason="wait_limit"))
+                    self._record(dict(task, status="rejected", decision_time=now,
+                                      reason="wait_limit"))
                 candidates = arrivals
                 waiting = list(pending)
             else:
@@ -321,25 +450,28 @@ class FusedReplay:
                         self.used[mid][i] += amount
                     duration = task["duration"] * (self.model.tee_time_factor if task["high_security"] else 1.0)
                     finish = now + duration + comm
+                    self._placement_seq += 1
+                    seq = self._placement_seq
+                    self._placement_start[task["worker_name"]] = now
+                    self._placement_seq_by_id[task["worker_name"]] = seq
                     self._push(finish, mid, amounts, task["worker_name"])
                     self.graph.observe_placement(task["worker_name"], task.get("job_name"), mid)
                     self._invalidate_edge_cache()
-                    self.rows.append(dict(task, status="scheduled", assigned_machine=mid,
-                                          assigned_cabin=edge["cabin"], trusted=edge["trusted"],
-                                          start_time=now, finish_time=finish, communication_time=comm,
-                                          graph_opportunity_loss=edge["opportunity_loss"],
-                                          graph_waiting_with_edges=graph_info["waiting_with_edges"],
-                                          graph_competing_edges=graph_info["competing_edges"],
-                                          graph_affected_tasks=graph_info["affected_tasks"].get(mid, 0),
-                                          behavior_predicted_duration=edge["behavior_predicted_duration"],
-                                          behavior_cost=edge["behavior_cost"],
-                                          cabin_pressure=edge["cabin_pressure"],
-                                          effective_cpu=amounts[0], effective_memory=amounts[1],
-                                          effective_gpu=amounts[2], predicted_duration=self._estimate(task)))
+                    self._record(dict(task, status="scheduled", assigned_machine=mid,
+                                      assigned_cabin=edge["cabin"], trusted=edge["trusted"],
+                                      start_time=now, finish_time=finish, communication_time=comm,
+                                      graph_opportunity_loss=edge["opportunity_loss"],
+                                      graph_waiting_with_edges=graph_info["waiting_with_edges"],
+                                      graph_competing_edges=graph_info["competing_edges"],
+                                      graph_affected_tasks=graph_info["affected_tasks"].get(mid, 0),
+                                      behavior_predicted_duration=edge["behavior_predicted_duration"],
+                                      behavior_cost=edge["behavior_cost"],
+                                      cabin_pressure=edge["cabin_pressure"],
+                                      effective_cpu=amounts[0], effective_memory=amounts[1],
+                                      effective_gpu=amounts[2], predicted_duration=self._estimate(task)), seq)
                 elif now >= task["release"] + self.model.max_wait:
                     self.graph.observe_rejection(task["worker_name"])
-                    self.rows.append(dict(task, status="rejected", decision_time=now,
-                                          reason="wait_limit"))
+                    self._record(dict(task, status="rejected", decision_time=now, reason="wait_limit"))
                 else:
                     waiting.append(task)
             pending = waiting
@@ -350,6 +482,9 @@ class FusedReplay:
                 events.append(self.running[0][0])
             if pending:
                 events.append(pending[0]["release"] + self.model.max_wait)
+            failure_time = self._next_failure_time()
+            if failure_time is not None:
+                events.append(failure_time)
             if not events:
                 break
             if min(events) <= now:
@@ -370,11 +505,14 @@ class FusedReplay:
                 if task_id is not None:
                     self.graph.observe_completion(task_id)
                 self._invalidate_edge_cache()
+            requeue = []
+            self._apply_failures(now, requeue)
             while position < len(self.tasks) and self.tasks[position]["release"] <= now:
                 task = self.tasks[position]
                 self.graph.observe_arrival(task)
                 pending.append(task)
                 position += 1
+            pending.extend(requeue)
             waiting = []
             suffix_reserve = [[0.0, 0.0, 0.0] for _ in range(len(pending) + 1)]
             suffix_secure_count = [0 for _ in range(len(pending) + 1)]
@@ -402,24 +540,28 @@ class FusedReplay:
                         self.used[mid][i] += amount
                     duration = task["duration"] * (self.model.tee_time_factor if task["high_security"] else 1.0)
                     finish = now + duration + comm
+                    self._placement_seq += 1
+                    seq = self._placement_seq
+                    self._placement_start[task["worker_name"]] = now
+                    self._placement_seq_by_id[task["worker_name"]] = seq
                     self._push(finish, mid, amounts, task["worker_name"])
                     self.graph.observe_placement(task["worker_name"], task.get("job_name"), mid)
                     self._invalidate_edge_cache()
-                    self.rows.append(dict(task, status="scheduled", assigned_machine=mid,
-                                          assigned_cabin=edge["cabin"], trusted=edge["trusted"],
-                                          start_time=now, finish_time=finish, communication_time=comm,
-                                          graph_opportunity_loss=edge["opportunity_loss"],
-                                          graph_waiting_with_edges=graph_info["waiting_with_edges"],
-                                          graph_competing_edges=graph_info["competing_edges"],
-                                          graph_affected_tasks=graph_info["affected_tasks"].get(mid, 0),
-                                          behavior_predicted_duration=edge["behavior_predicted_duration"],
-                                          behavior_cost=edge["behavior_cost"],
-                                          cabin_pressure=edge["cabin_pressure"],
-                                          effective_cpu=amounts[0], effective_memory=amounts[1],
-                                          effective_gpu=amounts[2], predicted_duration=self._estimate(task)))
+                    self._record(dict(task, status="scheduled", assigned_machine=mid,
+                                      assigned_cabin=edge["cabin"], trusted=edge["trusted"],
+                                      start_time=now, finish_time=finish, communication_time=comm,
+                                      graph_opportunity_loss=edge["opportunity_loss"],
+                                      graph_waiting_with_edges=graph_info["waiting_with_edges"],
+                                      graph_competing_edges=graph_info["competing_edges"],
+                                      graph_affected_tasks=graph_info["affected_tasks"].get(mid, 0),
+                                      behavior_predicted_duration=edge["behavior_predicted_duration"],
+                                      behavior_cost=edge["behavior_cost"],
+                                      cabin_pressure=edge["cabin_pressure"],
+                                      effective_cpu=amounts[0], effective_memory=amounts[1],
+                                      effective_gpu=amounts[2], predicted_duration=self._estimate(task)), seq)
                 elif now >= task["release"] + self.model.max_wait:
                     self.graph.observe_rejection(task["worker_name"])
-                    self.rows.append(dict(task, status="rejected", decision_time=now, reason="wait_limit"))
+                    self._record(dict(task, status="rejected", decision_time=now, reason="wait_limit"))
                 else:
                     waiting.append(task)
                     if task["high_security"]:
@@ -435,6 +577,9 @@ class FusedReplay:
                 events.append(self.running[0][0])
             if pending:
                 events.append(min(t["release"] + self.model.max_wait for t in pending))
+            failure_time = self._next_failure_time()
+            if failure_time is not None:
+                events.append(failure_time)
             if not events:
                 break
             if min(events) <= now:

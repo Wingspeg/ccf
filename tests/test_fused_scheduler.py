@@ -1,6 +1,14 @@
-import unittest
 
-from ccf.scheduling.audit_fused_scheduler import audit
+import sys as _sys
+from pathlib import Path as _Path
+
+_SRC_ROOT = _Path(__file__).resolve().parents[1] / "src"
+if str(_SRC_ROOT) not in _sys.path:
+    _sys.path.insert(0, str(_SRC_ROOT))
+import unittest
+import random
+
+from ccf.analysis.audit_fused_scheduler import audit
 from ccf.scheduling.fused_scheduler import FusedReplay, Model
 
 
@@ -20,6 +28,17 @@ def model(**kwargs):
 
 
 class FusedReplayTests(unittest.TestCase):
+    def test_progress_callback_does_not_change_results(self):
+        for policy in ("secure_load", "ours"):
+            kwargs = dict(tasks=[task("a"), task("b", release=1, high=True)],
+                          machines=[machine("m", True)],
+                          training=[dict(workload="w", duration=2)], model=model(), policy=policy)
+            samples = []
+            actual = FusedReplay(**kwargs).run(progress=lambda *values: samples.append(values))
+            self.assertEqual(actual, FusedReplay(**kwargs).run())
+            self.assertTrue(samples)
+            self.assertEqual(samples[-1][1], 2)
+
     def replay(self, tasks, machines, **kwargs):
         return FusedReplay(tasks, machines, [dict(workload="w", duration=2)],
                            kwargs.pop("model", model()), **kwargs).run()
@@ -58,7 +77,8 @@ class FusedReplayTests(unittest.TestCase):
     def test_graph_two_hop_prevents_destroying_unique_secure_edge(self):
         machines = [machine("a", True), machine("b", False)]
         tasks = [task("a"), task("b", high=True)]
-        control = {r["worker_name"]: r for r in self.replay(tasks, machines, policy="direct", model=model(cabin_weight=0))}
+        control = {r["worker_name"]: r for r in self.replay(
+            tasks, machines, policy="direct", model=model(cabin_weight=0))}
         with_graph = {r["worker_name"]: r for r in self.replay(
             tasks, machines, policy="direct", model=model(graph_weight=1.0, cabin_weight=0))}
         self.assertEqual(control["a"]["assigned_machine"], "a")
@@ -82,6 +102,66 @@ class FusedReplayTests(unittest.TestCase):
         long = FusedReplay(tasks, [machine("m", True)], long_training, model()).run()[0]
         self.assertNotEqual(short["behavior_predicted_duration"], long["behavior_predicted_duration"])
         self.assertEqual(short["finish_time"], long["finish_time"])
+
+    def test_behavior_upper_estimate_is_historical_and_has_global_fallback(self):
+        training = [dict(workload="w", duration=n) for n in (1, 2, 3, 100)]
+        engine = FusedReplay([task("a", duration=999)], [machine("m", True)], training, model())
+        self.assertEqual(engine._estimate(task("a")), 2.5)
+        self.assertEqual(engine._upper_estimate(task("a")), 100)
+        self.assertEqual(engine._upper_estimate(dict(task("b"), workload="unseen")), 100)
+
+    def test_shared_risk_reflects_sensitive_waiting_age(self):
+        machines = [machine("m", True, cpu=4, memory=4)]
+        ordinary, sensitive = task("a"), task("s", high=True)
+        engine = FusedReplay([ordinary, sensitive], machines,
+                             [dict(workload="w", duration=2)], model(), policy="ours")
+        young = engine._choose(ordinary, [sensitive], 0, reserve=(0, 0, 0),
+                               has_secure_waiting=True)[2]["share_risk"]
+        old = engine._choose(ordinary, [sensitive], 10, reserve=(0, 0, 0),
+                             has_secure_waiting=True)[2]["share_risk"]
+        self.assertGreater(old, young)
+
+    def test_waiting_security_reservation_uses_each_tasks_own_demand(self):
+        machines = [machine("a", True, cpu=3, memory=3)]
+        tasks = [dict(task("a", high=True), cpu=4),
+                 dict(task("b"), cpu=1), dict(task("c", high=True), cpu=1)]
+        rows = self.replay(tasks, machines, policy="ours")
+        self.assertEqual(len(rows), 3)
+        self.assertEqual({r["worker_name"] for r in rows}, {"a", "b", "c"})
+
+    def test_streaming_baselines_match_reference_on_varied_cases(self):
+        rng = random.Random(20261106)
+        machines = [machine("a", True, cabin="x", cpu=2, memory=2),
+                    machine("b", False, cabin="y", cpu=2, memory=2)]
+        for trial in range(30):
+            tasks = [task(f"t{i:02}", release=rng.randrange(5), duration=rng.randrange(1, 7),
+                          high=bool(rng.randrange(2)), job=f"j{rng.randrange(3)}")
+                     for i in range(8)]
+            for policy in FusedReplay.STREAMING_BASELINES:
+                with self.subTest(trial=trial, policy=policy):
+                    kwargs = dict(tasks=tasks, machines=machines,
+                                  training=[dict(workload="w", duration=2)],
+                                  model=model(max_wait=3, intra_pair_time=0.1, inter_pair_time=1),
+                                  policy=policy, policy_seed=23)
+                    fast = FusedReplay(**kwargs).run()
+                    reference = FusedReplay(**kwargs)._run_event_replay()
+                    self.assertEqual(fast, reference)
+
+    def test_ours_fast_competition_edges_match_full_candidate_reference(self):
+        rng = random.Random(42)
+        machines = [machine("a", True, cabin="x", cpu=2, memory=2),
+                    machine("b", False, cabin="y", cpu=2, memory=2)]
+        for trial in range(20):
+            tasks = [task(f"t{i:02}", release=rng.randrange(4), duration=rng.randrange(1, 6),
+                          high=bool(rng.randrange(2)), job=f"j{rng.randrange(3)}")
+                     for i in range(8)]
+            kwargs = dict(tasks=tasks, machines=machines,
+                          training=[dict(workload="w", duration=2)],
+                          model=model(graph_weight=1, max_wait=3), policy="ours")
+            actual = FusedReplay(**kwargs).run()
+            reference = FusedReplay(**kwargs)
+            reference.graph.feasible_edges = reference.graph.candidate_edges
+            self.assertEqual(actual, reference.run(), f"trial={trial}")
 
     def test_component_switches_are_recorded_in_candidate_decision(self):
         rows = self.replay([task("a")], [machine("m", True)],

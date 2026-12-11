@@ -1,1 +1,1 @@
-"""Literature-inspired scheduling baselines."""
+"""对比基线（SOTA / GA / HEFT / MIP）"""

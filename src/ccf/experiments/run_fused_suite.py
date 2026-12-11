@@ -3,13 +3,20 @@
 This is an exploratory comparison driver. It writes no files and never claims
 that a component is useful without a paired result showing a difference.
 """
+
+import sys as _sys
+from pathlib import Path as _Path
+
+_SRC_ROOT = _Path(__file__).resolve().parents[2]
+if str(_SRC_ROOT) not in _sys.path:
+    _sys.path.insert(0, str(_SRC_ROOT))
 import argparse
 from dataclasses import asdict
 import hashlib
 import json
 from pathlib import Path
 
-from ccf.scheduling.audit_fused_scheduler import audit
+from ccf.analysis.audit_fused_scheduler import audit
 from ccf.scheduling.ccf_replay_v2 import load_csv, prepare
 from ccf.scheduling.fused_scheduler import FusedReplay, Model
 

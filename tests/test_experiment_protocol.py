@@ -1,36 +1,62 @@
-from contextlib import redirect_stderr, redirect_stdout
-from io import StringIO
+
+import sys as _sys
+from pathlib import Path as _Path
+
+_SRC_ROOT = _Path(__file__).resolve().parents[1] / "src"
+if str(_SRC_ROOT) not in _sys.path:
+    _sys.path.insert(0, str(_SRC_ROOT))
 import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
+import subprocess
+import tempfile
 import unittest
-from unittest.mock import patch
+from pathlib import Path
 
-from ccf.experiments.run_single_method_parallel import run_single_method
-
-
-class ExperimentProtocolTests(unittest.TestCase):
-    def test_protocol_records_actual_model_for_each_method(self):
-        for method, weights in (("ours", (2.0, 0.5, 2.0)),
-                                ("secure_load", (1.0, 1.0, 1.0))):
-            with self.subTest(method=method), TemporaryDirectory() as directory:
-                root = Path(directory) / "inputs"
-                root.mkdir()
-                (root / "manifest.json").write_text(json.dumps({
-                    "windows": [{"file": "window.csv", "rows": 1}],
-                    "machines": 1,
-                }))
-                output = Path(directory) / "results"
-                with patch("ccf.experiments.run_single_method_parallel.sha", return_value="hash"), \
-                     patch("ccf.experiments.run_single_method_parallel.source_hashes", return_value={}), \
-                     patch("ccf.experiments.run_single_method_parallel.load_csv", side_effect=RuntimeError("stop")), \
-                     redirect_stdout(StringIO()), redirect_stderr(StringIO()):
-                    self.assertFalse(run_single_method(root, output, method))
-                protocol = json.loads((output / method / "protocol.json").read_text())
-                model = protocol["model"]
-                self.assertEqual((model["graph_weight"], model["behavior_weight"],
-                                  model["cabin_weight"]), weights)
+from ccf.core.experiment_protocol import code_hashes, completion, source_context, valid_completion
 
 
-if __name__ == "__main__":
-    unittest.main()
+class ProtocolTests(unittest.TestCase):
+    def test_transitive_code_and_added_module_invalidate_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'run.py').write_text('from helper import stats\n')
+            (root / 'helper.py').write_text('def stats(): return 1\n')
+            before = code_hashes(root)
+            (root / 'helper.py').write_text('def stats(): return 2\n')
+            self.assertNotEqual(before, code_hashes(root))
+            before = code_hashes(root)
+            (root / 'new.py').write_text('value = 1\n')
+            self.assertNotEqual(before, code_hashes(root))
+
+    def test_cache_rejects_tampered_or_missing_outputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'metrics.json').write_text('{"value": 1}')
+            (root / 'assignments.csv').write_text('id\na\n')
+            (root / 'completed.json').write_text(json.dumps(completion(root, 'protocol')))
+            self.assertTrue(valid_completion(root, 'protocol'))
+            self.assertFalse(valid_completion(root, 'other'))
+            (root / 'assignments.csv').write_text('id\nb\n')
+            self.assertFalse(valid_completion(root, 'protocol'))
+            (root / 'metrics.json').unlink()
+            self.assertFalse(valid_completion(root, 'protocol'))
+
+    def test_source_context_tracks_commit_and_uncommitted_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def git(*args):
+                subprocess.run(['git', '-C', tmp, *args], check=True, capture_output=True)
+            git('init')
+            git('config', 'user.name', 'Protocol test')
+            git('config', 'user.email', 'test@example.invalid')
+            (root / 'source.py').write_text('a = 1\n')
+            git('add', '.')
+            git('commit', '-m', 'fixture')
+            clean = source_context(root)
+            self.assertTrue(clean['clean'])
+            (root / 'source.py').write_text('a = 2\n')
+            dirty = source_context(root)
+            self.assertFalse(dirty['clean'])
+            self.assertNotEqual(clean['diff_sha256'], dirty['diff_sha256'])
+            git('add', '.')
+            git('commit', '-m', 'changed')
+            self.assertNotEqual(clean['commit'], source_context(root)['commit'])

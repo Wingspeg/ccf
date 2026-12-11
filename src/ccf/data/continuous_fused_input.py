@@ -11,7 +11,8 @@ from pathlib import Path
 from ccf.scheduling.ccf_replay_v2 import load_csv, prepare_rows
 
 
-def prepare_continuous(root, scenario="high", seed=0, max_tasks=None):
+def prepare_continuous(root, scenario="high", seed=0, max_tasks=None,
+                       machine_fraction=1.0, arrival_scale=1.0):
     root = Path(root)
     manifest = json.loads((root / "manifest.json").read_text())
     windows = manifest["windows"]
@@ -46,4 +47,5 @@ def prepare_continuous(root, scenario="high", seed=0, max_tasks=None):
             raise ValueError("window row count differs from manifest")
         if truncated or (max_tasks is not None and len(tasks) >= max_tasks):
             break
-    return prepare_rows(tasks, load_csv(root / "machines.csv"), scenario, seed, 1.0, 1.0)
+    return prepare_rows(tasks, load_csv(root / "machines.csv"), scenario, seed,
+                        machine_fraction, arrival_scale)

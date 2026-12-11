@@ -50,13 +50,24 @@ class TaskResourceGraph:
         self.tasks = {}
         self.seen_placements = set()
         self._ordered_ids = sorted(self.machines)
+        self._index = {mid: index for index, mid in enumerate(self._ordered_ids)}
         self._capacities = np.asarray([[self.machines[mid][key] for key in RESOURCES]
                                        for mid in self._ordered_ids], dtype=float).reshape(-1, 3)
         self._trusted = np.asarray([self.machines[mid]["trusted"] for mid in self._ordered_ids], dtype=bool)
         self._gpu_types = np.asarray([(self.machines[mid]["gpu_type"] or "").strip()
                                       for mid in self._ordered_ids])
 
-    def feasible_edges(self, task, used):
+    def _unavailable_mask(self, unavailable):
+        """Boolean mask over `_ordered_ids` for machines withdrawn from service."""
+        mask = np.zeros(len(self._ordered_ids), dtype=bool)
+        for mid in unavailable:
+            index = self._index.get(mid)
+            if index is None:
+                raise ValueError("unavailable references unknown machines")
+            mask[index] = True
+        return mask
+
+    def feasible_edges(self, task, used, unavailable=()):
         """Minimal feasible edges for competition; caller supplies valid state."""
         demand = np.asarray([_amount(task[key]) for key in RESOURCES])
         occupied = np.asarray([used.get(mid, (0.0, 0.0, 0.0))
@@ -67,6 +78,8 @@ class TaskResourceGraph:
         requested = (task.get("requested_gpu_type") or "").strip()
         if requested:
             feasible &= self._gpu_types == requested
+        if unavailable:
+            feasible &= ~self._unavailable_mask(unavailable)
         return [{"machine_id": self._ordered_ids[i]} for i in np.flatnonzero(feasible)]
 
     def observe_arrival(self, task):
@@ -106,6 +119,33 @@ class TaskResourceGraph:
             self.job_cabins[job_id][machine["cabin"]] += 1
             self.active_job_cabins[job_id][machine["cabin"]] += 1
 
+    def observe_interruption(self, task_id):
+        """Return a running task to the waiting state after its machine failed.
+
+        The active same-job cabin count is decremented because the co-located
+        run is over. The prior same-job cabin count is deliberately kept: the
+        placement physically happened, so a later task of the same job still
+        sees it as evidence of where the job has run. Keeping the prior makes
+        the scheduler's cabin history a monotone function of placement order,
+        which is what lets the audit rebuild it from the placement sequence.
+        The task keeps its original arrival and is therefore still bound by its
+        original waiting deadline.
+        """
+        task = self.tasks.get(task_id)
+        if task is None or task["status"] != "running":
+            raise ValueError("only a running task can be interrupted")
+        cabin = task["cabin"]
+        self.seen_placements.discard(task_id)
+        task.update(status="waiting", machine_id=None, cabin=None)
+        job = task["job_name"]
+        if job:
+            active = self.active_job_cabins[job]
+            active[cabin] -= 1
+            if not active[cabin]:
+                del active[cabin]
+            if not active:
+                del self.active_job_cabins[job]
+
     def observe_completion(self, task_id):
         task = self.tasks.get(task_id)
         if task is None or task["status"] != "running":
@@ -140,11 +180,14 @@ class TaskResourceGraph:
                              if t["machine_id"] is not None],
         }
 
-    def candidate_edges(self, task, used):
+    def candidate_edges(self, task, used, unavailable=()):
         """Return feasible edges using only caller-supplied current state.
 
         `used` maps machine IDs to CPU/memory/GPU amounts. Unlisted machines
         have zero use. Trusted access is a hard constraint for sensitive tasks.
+        `unavailable` lists machines withdrawn from service; they are excluded
+        before any cabin aggregation, so a withdrawn machine is invisible to
+        the caller rather than merely ranked last.
         """
         if not isinstance(task["high_security"], bool):
             raise ValueError("high_security must be an explicit boolean")
@@ -152,12 +195,18 @@ class TaskResourceGraph:
         unknown = set(used) - self.machines.keys()
         if unknown:
             raise ValueError("usage references unknown machines")
+        if unavailable:
+            if set(unavailable) - self.machines.keys():
+                raise ValueError("unavailable references unknown machines")
+            unavailable = frozenset(unavailable)
         result = []
         prior = self.job_cabins.get(task.get("job_name"), {})
         prior_total = sum(prior.values())
         active = self.active_job_cabins.get(task.get("job_name"), {})
         active_total = sum(active.values())
         for mid, machine in sorted(self.machines.items()):
+            if unavailable and mid in unavailable:
+                continue
             occupied = used.get(mid, (0.0, 0.0, 0.0))
             if len(occupied) != len(RESOURCES):
                 raise ValueError("usage must contain CPU, memory and GPU")

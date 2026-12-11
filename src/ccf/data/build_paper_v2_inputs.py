@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """Read-only SQLite export: historical training + disjoint temporal test windows."""
 
+import sys as _sys
+from pathlib import Path as _Path
+
+_SRC_ROOT = _Path(__file__).resolve().parents[2]
+if str(_SRC_ROOT) not in _sys.path:
+    _sys.path.insert(0, str(_SRC_ROOT))
+
 import argparse
 import hashlib
 import json
@@ -32,6 +39,12 @@ def build(db, output, windows=5, per_window=5000, training_limit=10000,
     conn = sqlite3.connect(Path(db).resolve().as_uri()+"?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        instance_columns = {r[1] for r in conn.execute("PRAGMA table_info(ccf_instances)")}
+        has_requests = "groups" in tables and "job_id" in instance_columns
+        request_field = (", COALESCE((SELECT gpu_type_spec FROM groups g "
+                         "WHERE g.job_id = ccf_instances.job_id), '') AS requested_gpu_type"
+                         if has_requests else ", '' AS requested_gpu_type")
         lower, upper = conn.execute(f"SELECT MIN(arrival_time), MAX(arrival_time) FROM ccf_instances WHERE {VALID}").fetchone()
         if lower is None or upper <= lower:
             raise ValueError("No nonempty trace time span")
@@ -50,7 +63,7 @@ def build(db, output, windows=5, per_window=5000, training_limit=10000,
                               development_manifest_sha256=hashlib.sha256(raw).hexdigest(),
                               use_for_tuning=False)
         training_query = (
-            f"SELECT {FIELDS}, instance_end_time AS completed_at FROM ccf_instances WHERE {VALID} "
+            f"SELECT {FIELDS}{request_field}, instance_end_time AS completed_at FROM ccf_instances WHERE {VALID} "
             "AND arrival_time < ? AND instance_end_time < ? ORDER BY arrival_time, worker_name"
         )
         training_params = (training_cutoff, training_cutoff)
@@ -75,12 +88,13 @@ def build(db, output, windows=5, per_window=5000, training_limit=10000,
                         training_cutoff=training_cutoff, training_rows=len(training), machines=len(machines),
                         evaluation_start=cutoff, **provenance,
                         full_evaluation=bool(full_evaluation),
+                        gpu_request_type_source=("groups.gpu_type_spec" if has_requests else "unavailable"),
                         temporal_unit="trace seconds", synthetic_fields=["cabin", "security", "trust", "deadline"],
                         task_dependencies="not inferred; instances replay independently", windows=[])
         for index in range(windows):
             start = cutoff + (upper-cutoff)*index/windows
             end = cutoff + (upper-cutoff)*(index+1)/windows
-            query = (f"SELECT {FIELDS} FROM ccf_instances WHERE {VALID} AND arrival_time >= ? "
+            query = (f"SELECT {FIELDS}{request_field} FROM ccf_instances WHERE {VALID} AND arrival_time >= ? "
                      "AND arrival_time < ? ORDER BY arrival_time, worker_name")
             params = (start, end if index+1 < windows else math.nextafter(end, math.inf))
             if not full_evaluation:

@@ -1,9 +1,14 @@
-"""Paired ablation experiment with independently monitored worker processes."""
+"""Paired ablation experiment with independently monitored worker processes.
+
+Production driver for the paper's Table 6 (windows 00/03/07 x six variants).
+Ported from the 2026-11-10 run; behaviour is identical to that run.
+"""
 import argparse
 import csv
 from dataclasses import asdict
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -14,11 +19,18 @@ import time
 import traceback
 
 import numpy
-from ccf.scheduling.audit_fused_scheduler import audit
-from ccf.scheduling.ccf_replay_v2 import load_csv
+
+import sys as _sys
+from pathlib import Path as _Path
+
+_SRC_ROOT = _Path(__file__).resolve().parents[2]
+if str(_SRC_ROOT) not in _sys.path:
+    _sys.path.insert(0, str(_SRC_ROOT))
+
+from ccf.analysis.audit_fused_scheduler import audit
 from ccf.data.continuous_fused_input import prepare_continuous
+from ccf.scheduling.ccf_replay_v2 import load_csv
 from ccf.scheduling.fused_scheduler import FusedReplay, Model
-from ccf.experiments.provenance import source_hashes
 
 VARIANTS = {
     'full': {},
@@ -29,6 +41,17 @@ VARIANTS = {
     'no_trusted_sharing_protection': {'disable_reservation': True, 'disable_share_risk': True},
 }
 WINDOWS = ('00', '03', '07')
+
+# Behaviour-determining modules, hashed into every protocol so that a run can
+# never be silently mixed with a different scheduler build.
+CODE_FILES = (
+    Path(__file__).resolve(),
+    _SRC_ROOT / 'ccf' / 'scheduling' / 'fused_scheduler.py',
+    _SRC_ROOT / 'ccf' / 'scheduling' / 'task_resource_graph.py',
+    _SRC_ROOT / 'ccf' / 'scheduling' / 'ccf_replay_v2.py',
+    _SRC_ROOT / 'ccf' / 'data' / 'continuous_fused_input.py',
+    _SRC_ROOT / 'ccf' / 'analysis' / 'audit_fused_scheduler.py',
+)
 
 def model_for(name):
     params = dict(max_wait=300, tee_time_factor=1.1, tee_memory_extra=1,
@@ -49,7 +72,8 @@ def write_json(path, data):
     temp.write_text(json.dumps(data, indent=2, allow_nan=False) + '\n')
     os.replace(temp, path)
 
-def worker(root, case, variant, limit):
+def worker(root, case, variant, limit, seed=0, machine_fraction=1.0, arrival_scale=1.0,
+           scenario='high', failures=None):
     case.mkdir(parents=True, exist_ok=False)
     started = time.time()
     state = dict(pid=os.getpid(), stage='loading', started=started, updated=started,
@@ -73,19 +97,24 @@ def worker(root, case, variant, limit):
         training = load_csv(root / 'training.csv')
         if not training or any(float(t['completed_at']) >= cutoff or float(t['release']) >= cutoff for t in training):
             raise ValueError('training overlaps evaluation')
-        tasks, machines = prepare_continuous(root, scenario='high', seed=0, max_tasks=limit)
+        tasks, machines = prepare_continuous(root, scenario=scenario, seed=seed, max_tasks=limit,
+                                             machine_fraction=machine_fraction,
+                                             arrival_scale=arrival_scale)
         expected = min(limit, sum(int(w['rows']) for w in manifest['windows'])) if limit else sum(int(w['rows']) for w in manifest['windows'])
-        if len(tasks) != expected or len(machines) != int(manifest['machines']):
+        expected_machines = max(1, math.ceil(int(manifest['machines']) * machine_fraction))
+        if len(tasks) != expected or len(machines) != expected_machines:
             raise ValueError('input count mismatch')
         model = model_for(variant)
         files = [root / n for n in ('manifest.json', 'machines.csv', 'training.csv')]
         files += [root / w['file'] for w in manifest['windows']]
         write_json(case / 'protocol.json', dict(variant=variant, model=asdict(model), policy='ours',
-                   policy_seed=0, scenario='high', seed=0, initial_state='empty',
-                   machine_fraction=1, arrival_scale=1, limit=limit, tasks=len(tasks),
+                   policy_seed=0, scenario=scenario, seed=seed, initial_state='empty',
+                   machine_fraction=machine_fraction, arrival_scale=arrival_scale,
+                   failures=failures, limit=limit, tasks=len(tasks),
                    machines=len(machines), python=sys.version, numpy=numpy.__version__,
                    host=platform.node(), input_sha256={p.name: sha(p) for p in files},
-                   code_sha256=source_hashes()))
+                   code_sha256={p.name: sha(p) for p in CODE_FILES},
+                   note='Corrected waiting-demand variable shadowing in the shared scheduler snapshot.'))
         update(stage='replay', total=len(tasks), last_progress=time.time())
         last = [0.0, -1]
         def progress(arrived, decided, waiting, running):
@@ -94,9 +123,13 @@ def worker(root, case, variant, limit):
                 changed = now if decided != last[1] else state['last_progress']
                 update(arrived=arrived, decided=decided, waiting=waiting, running=running, last_progress=changed)
                 last[:] = [now, decided]
-        rows = FusedReplay(tasks, machines, training, model, policy='ours', policy_seed=0).run(progress=progress)
+        replay = FusedReplay(tasks, machines, training, model, policy='ours', policy_seed=0,
+                             failures=failures)
+        rows = replay.run(progress=progress)
         update(stage='audit', decided=len(rows), last_progress=time.time())
-        metrics = audit(tasks, machines, rows, model)
+        metrics = audit(tasks, machines, rows, model,
+                        failure_ledger=replay.failure_ledger,
+                        machine_outages=replay.machine_outages)
         update(stage='writing', last_progress=time.time())
         result = case / 'assignments.csv'
         with result.open('x', newline='', encoding='utf-8') as f:
@@ -106,6 +139,8 @@ def worker(root, case, variant, limit):
         ordinary_trusted = sum(r['status'] == 'scheduled' and not r['high_security'] and r['trusted'] for r in rows)
         write_json(case / 'complete.json', dict(variant=variant, tasks=len(rows), machines=len(machines),
                    audit='passed', metrics=metrics, ordinary_on_trusted=ordinary_trusted,
+                   machine_outages=len(replay.machine_outages),
+                   aborted_placements=len(replay.failure_ledger),
                    assignments_sha256=sha(result), elapsed_seconds=time.time()-started))
         update(stage='complete', last_progress=time.time())
     except BaseException:
@@ -117,12 +152,15 @@ def worker(root, case, variant, limit):
         stop.set()
         thread.join()
 
-def supervise(root, output, workers, limit):
+def supervise(root, output, workers, limit, seed=0, machine_fraction=1.0, arrival_scale=1.0,
+              scenario='high', failures=None):
     output.mkdir(parents=True, exist_ok=False)
     queue = [(w, v, 0) for w in WINDOWS for v in VARIANTS]
     processes, results = {}, {}
     write_json(output / 'experiment.json', dict(windows=WINDOWS, variants=VARIANTS, workers=workers,
-               limit=limit, purpose='pilot only' if limit else 'paired full-window ablation',
+               limit=limit, seed=seed, machine_fraction=machine_fraction, arrival_scale=arrival_scale,
+               scenario=scenario, failures=failures,
+               purpose='pilot only' if limit else 'paired full-window ablation',
                started=time.time(), supervisor_pid=os.getpid()))
     env = dict(os.environ, OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1', PYTHONUNBUFFERED='1')
     while queue or processes:
@@ -132,8 +170,15 @@ def supervise(root, output, workers, limit):
             case_name = v if attempt == 0 else f'{v}_retry{attempt}'
             (output / w).mkdir(exist_ok=True)
             log = (output / w / (case_name + '.log')).open('w')
-            cmd = [sys.executable, '-X', 'faulthandler', '-m', 'ccf.experiments.ablation_experiment', 'worker', '--root', str(root / ('window_' + w + '_only')),
-                   '--output', str(output / w / case_name), '--variant', v]
+            cmd = [sys.executable, '-X', 'faulthandler', __file__, 'worker', '--root', str(root / ('window_' + w + '_only')),
+                   '--output', str(output / w / case_name), '--variant', v,
+                   '--seed', str(seed), '--machine-fraction', str(machine_fraction),
+                   '--arrival-scale', str(arrival_scale), '--scenario', scenario]
+            if failures:
+                cmd += ['--failure-seed', str(failures['seed']),
+                        '--failure-fraction', str(failures['fraction']),
+                        '--failure-start', str(failures['start']),
+                        '--failure-end', str(failures['end'])]
             if limit: cmd += ['--limit', str(limit)]
             proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env)
             processes[key] = (proc, log, attempt, case_name)
@@ -207,8 +252,29 @@ def main():
     p.add_argument('--workers', type=int, default=18)
     p.add_argument('--variant', choices=VARIANTS)
     p.add_argument('--limit', type=int)
+    p.add_argument('--seed', type=int, default=0,
+                   help='seed for synthetic security/trust labels and machine subset order; '
+                        'policy=ours is deterministic so policy_seed stays 0')
+    p.add_argument('--machine-fraction', type=float, default=1.0)
+    p.add_argument('--arrival-scale', type=float, default=1.0)
+    p.add_argument('--scenario', choices=('low', 'medium', 'high'), default='high',
+                   help='sensitive fraction / trusted fraction preset')
+    p.add_argument('--failure-seed', type=int)
+    p.add_argument('--failure-fraction', type=float)
+    p.add_argument('--failure-start', type=float)
+    p.add_argument('--failure-end', type=float)
     a = p.parse_args()
-    if a.mode == 'worker': worker(a.root, a.output, a.variant, a.limit)
-    else: supervise(a.root, a.output, a.workers, a.limit)
+    failures = None
+    supplied = [a.failure_seed, a.failure_fraction, a.failure_start, a.failure_end]
+    if any(x is not None for x in supplied):
+        if any(x is None for x in supplied):
+            raise SystemExit('failure injection needs all four of --failure-seed/-fraction/-start/-end')
+        failures = dict(seed=a.failure_seed, fraction=a.failure_fraction,
+                        start=a.failure_start, end=a.failure_end)
+    if a.mode == 'worker':
+        worker(a.root, a.output, a.variant, a.limit, a.seed, a.machine_fraction, a.arrival_scale,
+               a.scenario, failures)
+    else: supervise(a.root, a.output, a.workers, a.limit, a.seed, a.machine_fraction,
+                    a.arrival_scale, a.scenario, failures)
 
 if __name__ == '__main__': main()

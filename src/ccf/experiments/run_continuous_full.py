@@ -1,4 +1,13 @@
 """Continuous full-range baseline runner; not validated for production scale."""
+
+import sys as _sys
+from pathlib import Path as _Path
+
+_SRC_ROOT = _Path(__file__).resolve().parents[2]
+if str(_SRC_ROOT) not in _sys.path:
+    _sys.path.insert(0, str(_SRC_ROOT))
+
+from ccf.core.paths import PROJECT_ROOT, module_path_for
 import argparse
 import concurrent.futures
 from dataclasses import asdict
@@ -9,7 +18,6 @@ import sys
 import time
 
 from ccf.experiments.run_continuous_pilot import METHODS, _run_method, pilot_model, sha
-from ccf.experiments.provenance import source_hashes
 
 
 def write_json(path, value):
@@ -42,13 +50,18 @@ def run(root, output, workers=4, resume=False):
         raise ValueError("empty evaluation")
     inputs = [root / name for name in ("manifest.json", "machines.csv", "training.csv")]
     inputs.extend(root / window["file"] for window in windows)
+    code = PROJECT_ROOT
+    codefiles = [module_path_for(name) for name in ("run_continuous_full.py", "run_continuous_pilot.py",
+        "continuous_fused_input.py", "ccf_replay_v2.py", "fused_scheduler.py",
+        "task_resource_graph.py", "audit_fused_scheduler.py", "behavior_models.py",
+        "behavior_gnn_numpy.py")]
     protocol = dict(role="continuous_full_baselines", methods=METHODS,
                     expected_tasks=expected, machine_fraction=1.0, arrival_scale=1.0,
                     initial_state="empty_at_evaluation_start", scenario="high", seed=0,
                     model=asdict(pilot_model()), policy_seed=0,
                     workers=workers, executable=sys.executable, python=sys.version,
                     input_hashes={p.name: sha(p) for p in inputs},
-                    code_hashes=source_hashes())
+                    code_hashes={p.name: sha(p) for p in codefiles})
     if resume:
         existing = json.loads((output / "protocol.json").read_text())
         if existing != json.loads(json.dumps(protocol)):

@@ -1,4 +1,12 @@
+
+import sys as _sys
+from pathlib import Path as _Path
+
+_SRC_ROOT = _Path(__file__).resolve().parents[1] / "src"
+if str(_SRC_ROOT) not in _sys.path:
+    _sys.path.insert(0, str(_SRC_ROOT))
 import unittest
+import random
 
 from ccf.scheduling.task_resource_graph import TaskResourceGraph
 
@@ -17,6 +25,16 @@ def arrival(tid, job="j", high=False, release=0):
 
 
 class TaskResourceGraphTests(unittest.TestCase):
+    def test_gpu_type_uses_only_explicit_request(self):
+        graph = TaskResourceGraph([
+            dict(machine("a", "x", True), gpu_type="T4"),
+            dict(machine("b", "y", True), gpu_type="V100"),
+        ])
+        self.assertEqual([e["machine_id"] for e in graph.candidate_edges(
+            dict(task(), requested_gpu_type="T4"), {})], ["a"])
+        self.assertEqual(len(graph.candidate_edges(dict(task(), gpu_type="V100"), {})), 2)
+        self.assertEqual(graph.candidate_edges(dict(task(), requested_gpu_type="P100"), {}), [])
+
     def setUp(self):
         self.graph = TaskResourceGraph([machine("a", "x", True),
                                         machine("b", "y", False)])
@@ -25,6 +43,20 @@ class TaskResourceGraphTests(unittest.TestCase):
         self.assertEqual([e["machine_id"] for e in self.graph.candidate_edges(task(True), {})], ["a"])
         self.assertEqual([e["machine_id"] for e in self.graph.candidate_edges(task(), {"a": [3, 0, 0]})], ["b"])
         self.assertEqual(len(self.graph.candidate_edges(task(), {})), 2)
+
+    def test_vectorized_feasibility_matches_candidate_edges(self):
+        graph = TaskResourceGraph([dict(machine("a", "x", True), gpu_type="T4"),
+                                   dict(machine("b", "y", False), gpu_type="V100")])
+        rng = random.Random(31)
+        for _ in range(100):
+            item = dict(task(high=bool(rng.randrange(2))),
+                        cpu=rng.randrange(5), memory=rng.randrange(5), gpu=rng.randrange(2),
+                        requested_gpu_type=rng.choice(["", "T4", "V100", "P100"]))
+            used = {mid: [rng.randrange(5), rng.randrange(5), rng.randrange(2)]
+                    for mid in ("a", "b")}
+            expected = [edge["machine_id"] for edge in graph.candidate_edges(item, used)]
+            actual = [edge["machine_id"] for edge in graph.feasible_edges(item, used)]
+            self.assertEqual(actual, expected)
 
     def test_candidate_features_reflect_feasibility_not_cabin_totals(self):
         graph = TaskResourceGraph([machine("a", "x", True), machine("b", "x", True),

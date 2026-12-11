@@ -1,1 +1,1 @@
-"""Scheduling, replay, resource graphs and audits."""
+"""调度与回放核心（CCF 放置、事件驱动回放、任务资源图）"""
