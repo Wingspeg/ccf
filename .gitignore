@@ -8,3 +8,6 @@
 __pycache__/
 *.py[cod]
 *.egg-info/
+!/probe/
+!/scripts/
+!/EXPERIMENT_RECORD.md
