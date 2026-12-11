@@ -43,6 +43,16 @@ scripts, regression tests, and the experiment record.
 | `src/ccf/models/behavior_models.py` | `093502f1a2bcbe8b2181fc5915b65beca05d94e4baad1a0b84a237ac73f7741a` |
 | `src/ccf/models/behavior_gnn_numpy.py` | `fc623b192838bde16d17bf491c40681f351c1e9045d3433058e878f8d8d3d3af` |
 
+- On 2026-12-11 a `disable_machine_load` flag was added to
+  `src/ccf/scheduling/fused_scheduler.py` and a `no_machine_load` variant to
+  `src/ccf/experiments/ablation_experiment.py` to ablate the machine-load term
+  (manuscript Table 12). The flag defaults to off, so all previously reported
+  runs are unaffected. The table above pins the code used by the 2026-12-08–11
+  re-run campaign; the two extended files now carry:
+  `fused_scheduler.py` = `3a05ea7a72647f6e1c44fa6e7747cd24b1d8c9ad2bf1ce19c228c141581bf40a`,
+  `ablation_experiment.py` = `163c674ffcb8fed8ff287441639f4d4661fcb71dee0e800e72fd3fe0aea63c64`.
+  The machine-load ablation case (388,133 tasks, 126 min) passed the same
+  programmatic audit.
 - The primary three-window comparison tables were generated before this
   packaging. For the four methods listed above, re-execution with this code
   reproduces the reported primary-window assignments bit-identically (the 0%

@@ -39,6 +39,7 @@ VARIANTS = {
     'no_cabin_pressure': {'cabin_weight': 0},
     'no_communication_score': {'disable_communication_score': True},
     'no_trusted_sharing_protection': {'disable_reservation': True, 'disable_share_risk': True},
+    'no_machine_load': {'disable_machine_load': True},
 }
 WINDOWS = ('00', '03', '07')
 

@@ -30,6 +30,7 @@ class Model:
     disable_share_risk: bool = False
     disable_communication_score: bool = False
     disable_graph_behavior: bool = False
+    disable_machine_load: bool = False
 
     def __post_init__(self):
         vals = (self.max_wait, self.tee_memory_extra, self.intra_pair_time,
@@ -363,7 +364,8 @@ class FusedReplay:
             elif kind == "secure_locality":
                 score = (-edge["prior_same_job_in_cabin"], projected)
             else:
-                score = (projected + self.model.behavior_weight * (share_risk + behavior_cost) / 2.0
+                score = ((0.0 if self.model.disable_machine_load else projected)
+                         + self.model.behavior_weight * (share_risk + behavior_cost) / 2.0
                          + self.model.cabin_weight * cabin_pressure
                          + (0.0 if self.model.disable_communication_score else
                             communication / (communication + self.model.shared_time_scale))
